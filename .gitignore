@@ -5,3 +5,17 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# 本地 AI 工具链与工作流（不随插件发布）
+.agents/
+.beads/
+.claude/
+.codex/
+.cursor/
+AGENTS.md
+CLAUDE.md
+
+# 系统与编辑器
+.DS_Store
+node_modules/
+*.log
