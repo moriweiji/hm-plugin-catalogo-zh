@@ -1,0 +1,8 @@
+{
+  "name": "catalogo-zh",
+  "label": "插件目录（中文）",
+  "description": "官方插件市场与本机已安装插件的中文目录，描述可按需翻译成简体中文",
+  "icon": "Package",
+  "version": "1.0.0",
+  "api": "plugin_api.py"
+}
