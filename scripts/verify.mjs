@@ -254,7 +254,11 @@ const checks = [
   ['不再全量 map 渲染', !/filtered\.map\(entry => jsx\(PluginRow/.test(src)],
   ['行高与缓冲是常量且有注释', /const ROW_H = 156/.test(src) && /const OVERSCAN = 8/.test(src)],
   ['滚动用 rAF 节流', /requestAnimationFrame\(\(\) => \{/.test(src)],
-  ['行高有真实校准', /getBoundingClientRect\(\)\.height/.test(src)]
+  ['行高有真实校准', /getBoundingClientRect\(\)\.height/.test(src)],
+  ['分栏可拖动（col-resize）', /cursor:col-resize/.test(src)],
+  ['两栏都有最小宽度', /const LIST_MIN_W = 360/.test(src) && /const DETAIL_MIN_W = 300/.test(src)],
+  ['分隔条双击复位', /onSplitDouble/.test(src) && /onDoubleClick: onSplitDouble/.test(src)],
+  ['分栏宽度存本机', /split:v1/.test(src) && /localStorage\.setItem\(SPLIT_KEY/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {

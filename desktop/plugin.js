@@ -78,6 +78,27 @@ const OVERSCAN = 8
 /** 收藏夹存储 key：只存本机（localStorage），键=插件名，值=收藏时间戳(ms)。改结构时升 v1。 */
 const FAV_KEY = `${ID}:fav:v1`
 
+/** 分隔条宽度 6px：够抓得住，又不占视觉空间。 */
+const SPLIT_W = 6
+/** 列表最小宽度 360px：再窄插件名和三行描述就被截断了。 */
+const LIST_MIN_W = 360
+/** 详情最小宽度 300px：刚好放下标题、正文和安装按钮。 */
+const DETAIL_MIN_W = 300
+/** 分隔条位置存本机；结构变化时升 v1，旧值自动作废。 */
+const SPLIT_KEY = `${ID}:split:v1`
+/** 详情默认宽度：没拖过时用它（与旧版视觉一致）。 */
+const DEFAULT_DETAIL = (bodyW) => Math.min(420, Math.round(bodyW * 0.46))
+
+/** 读回上次拖的详情宽度；没存过或读坏了返回 0，表示用默认值。 */
+function readSplit() {
+  try {
+    const raw = Number(localStorage.getItem(SPLIT_KEY))
+    return Number.isFinite(raw) && raw > 0 ? raw : 0
+  } catch {
+    return 0
+  }
+}
+
 const CATEGORIES = {
   tools: '工具',
   desktop: '桌面',
@@ -99,6 +120,7 @@ const LOCALES = {
   en: {
     title: 'Plugin Catalog',
     subtitle: 'Installed plugins and the official market, descriptions translatable to Chinese',
+    splitHint: 'Drag to resize, double-click to reset',
     tabInstalled: 'Installed',
     tabMarket: 'Market',
     searchPlaceholder: 'Search plugins…',
@@ -147,6 +169,7 @@ const LOCALES = {
   zh: {
     title: '插件目录',
     subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪',
+    splitHint: '拖动调整宽度，双击复位',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -233,7 +256,10 @@ const CSS = `
 .hermes-cat-favtime{font-size:11px;color:var(--ui-text-tertiary);white-space:nowrap}
 .hermes-cat-onlyfav{height:26px;padding:0 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--ui-text-secondary);font-size:12px;cursor:pointer;white-space:nowrap;flex:none}
 .hermes-cat-onlyfav[data-on=true]{background:var(--ui-fill-tertiary);border-color:var(--ui-stroke-secondary);color:var(--ui-text-primary);font-weight:600}
-.hermes-cat-detail{width:min(420px,46%);min-width:280px;border-left:1px solid var(--ui-stroke-secondary);padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;background:var(--ui-bg-editor)}
+.hermes-cat-split{flex:none;width:6px;cursor:col-resize;position:relative;z-index:2;background:transparent}
+.hermes-cat-split::before{content:'';position:absolute;inset:0 auto 0 0;width:1px;background:var(--ui-stroke-secondary);transition:width .12s,background .12s}
+.hermes-cat-split:hover::before,.hermes-cat-split:active::before{width:3px;background:var(--ui-text-tertiary)}
+.hermes-cat-detail{width:var(--cat-detail-w,min(420px,46%));min-width:300px;flex:none;padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;background:var(--ui-bg-editor)}
 .hermes-cat-detail-title{font-size:15px;font-weight:600;line-height:20px}
 .hermes-cat-detail-meta{font-size:11px;color:var(--ui-text-tertiary);line-height:16px}
 .hermes-cat-detail-desc{font-size:12px;line-height:18px;color:var(--ui-text-secondary);white-space:pre-wrap}
@@ -868,6 +894,11 @@ function CatalogPage({ ctx }) {
   const [onlyFav, setOnlyFav] = useState(false)
   const listRef = useRef(null)
   const searchRef = useRef(null)
+  // 列表 / 详情分栏：detailW=0 表示没拖过，用默认宽度；拖过的值存本机。
+  const bodyRef = useRef(null)
+  const [detailW, setDetailW] = useState(readSplit)
+  const detailWRef = useRef(detailW)
+  useEffect(() => { detailWRef.current = detailW }, [detailW])
 
   const catalog = useCatalog()
   const installed = useInstalled()
@@ -1043,6 +1074,54 @@ function CatalogPage({ ctx }) {
     for (const entry of misses) enqueue(entry)
   }, [active.data, filtered.length])
 
+  /* ---------- 列表 / 详情分栏拖动 ---------- */
+  /** 把详情宽度夹在 [详情最小, 容器宽 − 分隔条 − 列表最小] 之间再落地；同时同步 ref，松手写盘时不用等 effect。 */
+  const applySplit = useCallback(width => {
+    const bodyW = bodyRef.current?.clientWidth ?? 0
+    if (!bodyW) return
+    const maxW = Math.max(DETAIL_MIN_W, bodyW - SPLIT_W - LIST_MIN_W)
+    const next = Math.min(Math.max(width, DETAIL_MIN_W), maxW)
+    detailWRef.current = next
+    setDetailW(next)
+  }, [])
+
+  /** 按下分隔条：记起点，监听挂 window 上——鼠标划出分隔条也不断线。松手才写盘。 */
+  const onSplitDown = useCallback(event => {
+    event.preventDefault()
+    const bodyW = bodyRef.current?.clientWidth ?? 0
+    if (!bodyW) return
+    const startW = detailWRef.current || DEFAULT_DETAIL(bodyW)
+    const startX = event.clientX
+    const onMove = moveEvent => applySplit(startW - (moveEvent.clientX - startX))
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      try { localStorage.setItem(SPLIT_KEY, String(detailWRef.current)) } catch {}
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+  }, [applySplit])
+
+  /** 双击复位：两栏各占一半，并写盘。 */
+  const onSplitDouble = useCallback(() => {
+    const bodyW = bodyRef.current?.clientWidth ?? 0
+    if (!bodyW) return
+    applySplit(Math.round((bodyW - SPLIT_W) / 2))
+    try { localStorage.setItem(SPLIT_KEY, String(detailWRef.current)) } catch {}
+  }, [applySplit])
+
+  // 窗口变窄时把记住的宽度拉回合法区间，否则详情会把列表挤没。
+  useEffect(() => {
+    if (!detailW) return undefined
+    const onResize = () => applySplit(detailWRef.current)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [detailW, applySplit])
+
   const openEntry = entries.find(entry => entry.name === openName) ?? null
 
   useEffect(() => {
@@ -1166,7 +1245,12 @@ function CatalogPage({ ctx }) {
         activeGroups && jsx('span', { className: 'hermes-cat-terms', children: `· ${t('searchTerms')} · ${[...new Set(activeGroups.flatMap(group => group.terms))].join(' / ')}` })
       ] }),
     ] }),
-    jsxs('div', { className: 'hermes-cat-body', children: [
+    jsxs('div', {
+      ref: bodyRef,
+      className: 'hermes-cat-body',
+      // 拖过的宽度用 CSS 变量传给详情面板，DetailPanel 自己不用接 style 参数。
+      style: detailW ? { '--cat-detail-w': `${detailW}px` } : undefined,
+      children: [
       jsx(VirtualList, {
         listRef,
         // tab / 搜索 / 筛选变化都要回顶，顺便让窗口起点归零。
@@ -1197,6 +1281,14 @@ function CatalogPage({ ctx }) {
           favAt: favs[entry.name] ?? 0,
           onToggleFav: toggleFav
         })
+      }),
+      openEntry && jsx('div', {
+        className: 'hermes-cat-split',
+        role: 'separator',
+        'aria-orientation': 'vertical',
+        title: t('splitHint'),
+        onMouseDown: onSplitDown,
+        onDoubleClick: onSplitDouble
       }),
       openEntry && jsx(DetailPanel, {
         entry: openEntry,
