@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  /* 封面画布固定 1200×600（catalog 要求的 2:1），用内联样式避免外部依赖 */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1200px; height: 600px; overflow: hidden; }
+  body {
+    font-family: -apple-system, "SF Pro SC", "PingFang SC", system-ui, sans-serif;
+    background:
+      radial-gradient(120% 90% at 88% 10%, rgba(255,186,66,.20), transparent 58%),
+      radial-gradient(90% 80% at 6% 100%, rgba(88,120,255,.16), transparent 60%),
+      #0b0d12;
+    color: #eef1f6;
+    position: relative;
+  }
+  /* 一层极淡的网格，给纯色背景一点结构感 */
+  body::before {
+    content: "";
+    position: absolute; inset: 0;
+    background-image:
+      linear-gradient(rgba(255,255,255,.030) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.030) 1px, transparent 1px);
+    background-size: 40px 40px;
+    mask-image: radial-gradient(80% 70% at 50% 40%, #000 35%, transparent 100%);
+  }
+  .stage { position: relative; width: 100%; height: 100%; padding: 54px 0 0 62px; display: flex; }
+
+  .copy { width: 372px; flex: none; padding-top: 62px; z-index: 2; }
+  .brand {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 13px; letter-spacing: .16em; text-transform: uppercase;
+    color: rgba(238,241,246,.66); margin-bottom: 26px;
+  }
+  .brand i { width: 6px; height: 6px; border-radius: 50%; background: #ffba42; }
+  h1 {
+    font-size: 62px; line-height: 1.06; font-weight: 700; letter-spacing: -.02em;
+  }
+  h1 em { font-style: normal; color: #ffba42; }
+  .sub { margin-top: 22px; font-size: 19px; line-height: 1.6; color: rgba(238,241,246,.70); max-width: 430px; }
+  .tags { margin-top: 34px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .tag {
+    font-size: 13px; padding: 7px 13px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.13);
+    background: rgba(255,255,255,.045);
+    color: rgba(238,241,246,.80);
+  }
+  .tag.hot { border-color: rgba(255,186,66,.45); background: rgba(255,186,66,.10); color: #ffcf7d; }
+
+  /* 右侧实机截图：平面、留边、提亮，避免小字糊成一团 */
+  .shot {
+    position: absolute; right: 40px; top: 118px;
+    width: 726px; border-radius: 12px;
+    box-shadow: 0 30px 70px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.12);
+    overflow: hidden;
+    background: #0e1016;
+  }
+  .shot img {
+    display: block; width: 100%;
+    /* 原截图偏暗，提亮一档让小字在市场缩略图里也咬得住 */
+    filter: brightness(1.16) contrast(1.03);
+  }
+  /* 极轻的左侧渐隐：只在边缘过渡，不盖住正文 */
+  .shot::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(96deg, rgba(11,13,18,.55) 0%, transparent 16%);
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="copy">
+      <div class="brand"><i></i>Hermes Desktop Plugin</div>
+      <h1>插件目录<br><em>中文版</em></h1>
+      <p class="sub">官方插件市场与本机已安装插件，<br>滑到哪译到哪，中文随滚动补上。</p>
+      <div class="tags">
+        <span class="tag hot">2973 个插件</span>
+        <span class="tag">按需翻译</span>
+        <span class="tag">可拖分栏</span>
+        <span class="tag">收藏夹</span>
+      </div>
+    </div>
+    <div class="shot"><img src="01-two-pane.png" alt=""></div>
+  </div>
+</body>
+</html>
