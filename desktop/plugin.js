@@ -81,6 +81,7 @@ const LOCALES = {
     searchTerms: 'Terms',
     searchDegraded: 'Model unavailable — searched raw text',
     searchHint: 'Try token, memory, web…',
+    searchModelNote: 'Query terms expanded by the Hermes default model · raw-text search after {s}s',
     category: 'Category',
     tier: 'Tier',
     status: 'Status',
@@ -111,7 +112,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.0）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.1）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -122,6 +123,7 @@ const LOCALES = {
     searchTerms: '关键词',
     searchDegraded: '模型未响应，已按原文搜索',
     searchHint: '试试 token、记忆、网页…',
+    searchModelNote: '扩词由 Hermes 默认模型完成 · {s} 秒没响应就按原文搜索',
     category: '分类',
     tier: '层级',
     status: '状态',
@@ -290,6 +292,11 @@ function fallbackGroups(raw) {
     .split(/\s+/)
     .filter(Boolean)
     .map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
+}
+
+/** 搜索区那行说明：秒数从 SEARCH_MODEL_TIMEOUT_MS 算，改超时不用改文案。 */
+function modelNote(t) {
+  return t('searchModelNote').replace('{s}', String(SEARCH_MODEL_TIMEOUT_MS / 1000))
 }
 
 /** 精确=每个用户词各命中一次（组间都要有）；模糊=任意一个词命中即可。 */
@@ -874,9 +881,10 @@ function CatalogPage({ ctx }) {
         ] }),
         jsx('span', { className: 'hermes-cat-count', children: `${filtered.length} ${t('plugins')}` })
       ] }),
-      activeGroups && jsxs('div', { className: 'hermes-cat-searchnote', children: [
-        jsx('span', { children: activeSearch.degraded ? t('searchDegraded') : t('searchTerms') }),
-        !activeSearch.degraded && jsx('span', { className: 'hermes-cat-terms', children: [...new Set(activeGroups.flatMap(group => group.terms))].join(' / ') })
+      // 常驻一行说明：没搜时讲清楚谁来扩词、超时怎么办；搜完把关键词接在同一行。
+      jsxs('div', { className: 'hermes-cat-searchnote', children: [
+        jsx('span', { children: activeGroups && activeSearch.degraded ? t('searchDegraded') : modelNote(t) }),
+        activeGroups && !activeSearch.degraded && jsx('span', { className: 'hermes-cat-terms', children: `· ${t('searchTerms')} · ${[...new Set(activeGroups.flatMap(group => group.terms))].join(' / ')}` })
       ] }),
     ] }),
     jsxs('div', { className: 'hermes-cat-body', children: [
