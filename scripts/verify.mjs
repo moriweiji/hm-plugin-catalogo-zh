@@ -261,7 +261,10 @@ const checks = [
   ['分栏宽度存本机', /split:v1/.test(src) && /localStorage\.setItem\(SPLIT_KEY/.test(src)],
   ['市场标出本机已安装', /const installedNames = useMemo/.test(src) && /installedNames\.has\(entry\.name\)/.test(src)],
   ['已安装徽章有文案', /installedTag: '已安装'/.test(src) && /installedTag: 'Installed'/.test(src)],
-  ['详情给设置入口', /manageInSettings/.test(src) && /host\.navigate\('\/settings'\)/.test(src)]
+  ['详情给设置入口', /manageInSettings/.test(src) && /host\.navigate\('\/settings'\)/.test(src)],
+  ['一键复制用剪贴板', /const CopyButton = memo/.test(src) && /navigator\.clipboard\.writeText\(text\)/.test(src)],
+  ['复制成功有反馈', /state === 'done' \? t\('copied'\)/.test(src) && /setTimeout\(\(\) => setState\('idle'\), 1200\)/.test(src)],
+  ['三处都有复制：名/作者/版本', /copy-name/.test(src) && /copy-author/.test(src) && /copy-version/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {

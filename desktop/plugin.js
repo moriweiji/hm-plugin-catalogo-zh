@@ -160,6 +160,11 @@ const LOCALES = {
     installedHint: 'Read-only view. Toggle plugins in Settings → Plugins.',
     installedTag: 'Installed',
     manageInSettings: 'Manage in Settings',
+    copy: 'Copy',
+    copied: 'Copied',
+    copyFailed: 'Copy failed',
+    copyAuthor: 'Copy author',
+    copyVersion: 'Copy version',
     tabFavorites: 'Favorites',
     onlyFavorites: 'Favorites only',
     addFavorite: 'Add to favorites',
@@ -211,6 +216,11 @@ const LOCALES = {
     installedHint: '此页只读；启用/停用请到 设置 → 插件。',
     installedTag: '已安装',
     manageInSettings: '去设置里管理',
+    copy: '复制',
+    copied: '已复制',
+    copyFailed: '复制失败',
+    copyAuthor: '复制作者',
+    copyVersion: '复制版本',
     tabFavorites: '收藏夹',
     onlyFavorites: '只看收藏',
     addFavorite: '加入收藏',
@@ -250,6 +260,12 @@ const CSS = `
 .hermes-cat-row:hover{background:var(--chrome-action-hover)}
 .hermes-cat-row[data-open=true]{background:var(--ui-fill-tertiary);border-color:var(--ui-stroke-secondary)}
 .hermes-cat-row-top{display:flex;align-items:center;gap:8px;min-width:0}
+.hermes-cat-copy{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--ui-text-tertiary);cursor:pointer;flex:none;opacity:0;transition:opacity .12s,background .12s,color .12s}
+.hermes-cat-row:hover .hermes-cat-copy,.hermes-cat-copy:focus-visible{opacity:1}
+.hermes-cat-copy:hover{background:var(--ui-fill-secondary);color:var(--ui-text-primary)}
+.hermes-cat-copy[data-state="done"]{opacity:1;color:var(--ui-text-primary)}
+.hermes-cat-copy[data-state="failed"]{opacity:1;color:#e5534b}
+.hermes-cat-detail .hermes-cat-copy{opacity:1}
 .hermes-cat-name{font-size:13px;font-weight:600;line-height:18px;color:var(--ui-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .hermes-cat-desc{font-size:12px;line-height:17px;min-height:51px;color:var(--ui-text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .hermes-cat-badges{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
@@ -647,6 +663,44 @@ function useInstalled() {
 
 /* ---------- 组件 ---------- */
 
+/**
+ * 一键复制。桌面端把文字选中关掉了，所以插件名/作者/版本只能靠按钮拿走。
+ * 成功变对勾 1.2 秒；失败标红，不弹窗打断。
+ */
+const CopyButton = memo(function CopyButton({ text, t, label }) {
+  const [state, setState] = useState('idle')
+  const timerRef = useRef(0)
+
+  useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  const onCopy = useCallback(async event => {
+    // 行本身是「点开详情」，复制不能顺带把详情打开。
+    event.stopPropagation()
+    let ok = false
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      ok = false
+    }
+    setState(ok ? 'done' : 'failed')
+    clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => setState('idle'), 1200)
+  }, [text])
+
+  const hint = state === 'done' ? t('copied') : state === 'failed' ? t('copyFailed') : (label ?? t('copy'))
+
+  return jsx('button', {
+    className: 'hermes-cat-copy',
+    type: 'button',
+    'data-state': state,
+    title: hint,
+    'aria-label': hint,
+    onClick: onCopy,
+    children: jsx(Codicon, { name: state === 'done' ? 'check' : 'copy', size: 12 })
+  })
+})
+
 // memo：父级每翻完一条就重渲染，未变化的行必须跳过，否则滚动时全列表重画会抖。
 const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef, favAt, onToggleFav, installed }) {
   const [showOriginal, setShowOriginal] = useState(false)
@@ -682,6 +736,7 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
       jsxs('div', { className: 'hermes-cat-row-top', children: [
         jsx(Codicon, { name: 'package', size: 14 }),
         jsx('span', { className: 'hermes-cat-name', children: entry.name }),
+        jsx(CopyButton, { text: entry.name, t }, 'copy-name'),
         stars && jsx('span', {
           className: 'hermes-cat-stars',
           title: `${entry.stars} ${t('starsLabel')}`,
@@ -760,12 +815,23 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
   const desc = translated && !showOriginal ? translated : text
 
   return jsxs('div', { className: 'hermes-cat-detail', children: [
-    jsx('div', { className: 'hermes-cat-detail-title', children: entry.name }),
-    jsxs('div', { className: 'hermes-cat-detail-meta', children: [
-      kind === 'market'
-        ? `${t('by')} ${entry.maintainer ?? '—'} · ${tierLabel(entry.tier)} · ${categoryLabel(entry.category, t)}${stars ? ` · ★ ${stars}` : ''}`
-        : `${statusLabel(entry.status)} · ${sourceLabel(entry.source)}${entry.version ? ` · ${t('version')} ${entry.version}` : ''}`
+    jsxs('div', { className: 'hermes-cat-detail-title', children: [
+      jsx('span', { children: entry.name }),
+      jsx(CopyButton, { text: entry.name, t }, 'copy-title')
     ] }),
+    // 作者和版本各带一个复制按钮——这两个值最常被拿走，而整套界面禁选文字。
+    jsxs('div', { className: 'hermes-cat-detail-meta', children: kind === 'market'
+      ? [
+          jsx('span', { children: `${t('by')} ${entry.maintainer ?? '—'}` }, 'by'),
+          entry.maintainer && jsx(CopyButton, { text: entry.maintainer, t, label: t('copyAuthor') }, 'copy-author'),
+          jsx('span', { children: ` · ${tierLabel(entry.tier)} · ${categoryLabel(entry.category, t)}${stars ? ` · ★ ${stars}` : ''}` }, 'rest')
+        ]
+      : [
+          jsx('span', { children: `${statusLabel(entry.status)} · ${sourceLabel(entry.source)}` }, 'status'),
+          entry.version && jsx('span', { children: ` · ${t('version')} ${entry.version}` }, 'ver'),
+          entry.version && jsx(CopyButton, { text: entry.version, t, label: t('copyVersion') }, 'copy-version')
+        ]
+    }),
     // 已安装的市场条目：先说清状态，再给一条去设置里管理的路——这页本身是只读的。
     kind === 'market' && installed && jsxs('div', { className: 'hermes-cat-actions', children: [
       jsx(Badge, { variant: 'default', children: t('installedTag') }),
