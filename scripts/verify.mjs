@@ -55,8 +55,50 @@ if (newOk !== withText) {
   process.exit(1)
 }
 
+// 来源筛选：真实数据分布 + 标签归一
+const originOf = entry => {
+  const s = String(entry.source ?? '')
+  if (s === 'bundled') return 'builtin'
+  if (s === 'git') return 'git'
+  return 'user'
+}
+const dist = {}
+for (const entry of rows) {
+  const key = originOf(entry)
+  dist[key] = (dist[key] ?? 0) + 1
+}
+console.log(`来源分布 内置 ${dist.builtin ?? 0} / 用户 ${dist.user ?? 0} / Git ${dist.git ?? 0}`)
+if ((dist.builtin ?? 0) + (dist.user ?? 0) + (dist.git ?? 0) !== rows.length) {
+  console.error('FAIL: 来源归类没有覆盖全部插件')
+  process.exit(1)
+}
+if ((dist.builtin ?? 0) === 0 || (dist.user ?? 0) === 0) {
+  console.error('FAIL: 内置或用户分类为空，筛选项无意义')
+  process.exit(1)
+}
+
+const CATALOG_SOURCES = { official: '市场·官方', community: '市场·社区' }
+const SOURCES = { bundled: '内置', user: '用户', git: 'Git', project: '项目', entrypoint: '入口' }
+const sourceLabel = key => {
+  const text = String(key ?? '')
+  const market = /^catalog:(official|community)/.exec(text)
+  if (market) return CATALOG_SOURCES[market[1]] ?? text
+  return SOURCES[text] ?? text
+}
+const leaked = rows.filter(entry => sourceLabel(entry.source).startsWith('catalog:'))
+if (leaked.length > 0) {
+  console.error(`FAIL: ${leaked.length} 条来源标签仍是 catalog 长串`)
+  process.exit(1)
+}
+console.log('标签归一：所有来源都不再显示 catalog: 前缀')
+
 const src = readFileSync(SRC, 'utf8')
 const checks = [
+  ['originOf 按三分类归类', /function originOf\(entry\)/.test(src)],
+  ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(''\)/.test(src)],
+  ['来源参与过滤', /origin && originOf\(entry\) !== origin/.test(src)],
+  ['catalog 标签归一表存在', /const CATALOG_SOURCES = \{ official: '市场·官方', community: '市场·社区' \}/.test(src)],
+  ['来源下拉已渲染', /value: 'builtin', children: SOURCES\.bundled/.test(src)],
   ['translationFor 用 descOf 比较', /hit\.text === descOf\(entry\)/.test(src)],
   ['不再用未 trim 的原文比较', !/hit\.text === \(entry\.description \?\? ''\)/.test(src)],
   ['预读缓存也走 descOf', /const source = descOf\(entry\)/.test(src)],

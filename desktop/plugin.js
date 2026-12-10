@@ -63,6 +63,8 @@ const CATEGORIES = {
 }
 const TIERS = { official: '官方', verified: '已验证', community: '社区' }
 const SOURCES = { bundled: '内置', user: '用户', git: 'Git', project: '项目', entrypoint: '入口' }
+/** 市场安装来源的显示名：source 里带安装时的 commit 哈希，不能直接展示。 */
+const CATALOG_SOURCES = { official: '市场·官方', community: '市场·社区' }
 const STATUS = { enabled: '已启用', disabled: '已停用', 'not enabled': '未启用' }
 
 const LOCALES = {
@@ -76,6 +78,7 @@ const LOCALES = {
     category: 'Category',
     tier: 'Tier',
     status: 'Status',
+    origin: 'Source',
     all: 'All',
     plugins: 'plugins',
     loading: 'Loading…',
@@ -102,7 +105,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.3）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.4）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -110,6 +113,7 @@ const LOCALES = {
     category: '分类',
     tier: '层级',
     status: '状态',
+    origin: '来源',
     all: '全部',
     plugins: '个插件',
     loading: '加载中…',
@@ -180,7 +184,19 @@ function tierLabel(key) {
 }
 
 function sourceLabel(key) {
-  return SOURCES[key] ?? key
+  const text = String(key ?? '')
+  // 市场装的插件 source 形如 catalog:official@a2cd37a6 / catalog:community@xxx，逐条哈希不同，先归一再显示。
+  const market = /^catalog:(official|community)/.exec(text)
+  if (market) return CATALOG_SOURCES[market[1]] ?? text
+  return SOURCES[text] ?? text
+}
+
+/** 来源归类：非内置、非 Git 的一律算「用户自己装的」（含 market 安装的 catalog:*）。 */
+function originOf(entry) {
+  const source = String(entry.source ?? '')
+  if (source === 'bundled') return 'builtin'
+  if (source === 'git') return 'git'
+  return 'user'
 }
 
 function statusLabel(key) {
@@ -475,6 +491,8 @@ function CatalogPage({ ctx }) {
   const [tab, setTab] = useState('installed')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('')
+  // 来源筛选只在「已安装」页生效：空串=全部，可选内置/用户/Git。
+  const [origin, setOrigin] = useState('')
   const [openName, setOpenName] = useState(null)
   const listRef = useRef(null)
   const searchRef = useRef(null)
@@ -488,10 +506,11 @@ function CatalogPage({ ctx }) {
   const filtered = useMemo(() => {
     return entries.filter(entry => {
       if (!matchText(entry, needle)) return false
+      if (tab === 'installed' && origin && originOf(entry) !== origin) return false
       if (!filter) return true
       return tab === 'installed' ? entry.status === filter : (entry.category === filter || entry.tier === filter)
     })
-  }, [entries, search, filter, tab])
+  }, [entries, search, filter, tab, origin])
 
   const options = useMemo(() => {
     if (tab === 'installed') {
@@ -643,6 +662,15 @@ function CatalogPage({ ctx }) {
           jsx(SelectContent, { children: [
             jsx(SelectItem, { value: '', children: t('all') }),
             ...options.map(option => jsx(SelectItem, { value: option.value, children: option.label }, option.value))
+          ] })
+        ] }),
+        !needle && tab === 'installed' && jsxs(Select, { value: origin, onValueChange: setOrigin, children: [
+          jsx(SelectTrigger, { className: 'hermes-cat-select', children: jsx(SelectValue, { placeholder: `${t('origin')}: ${t('all')}` }) }),
+          jsx(SelectContent, { children: [
+            jsx(SelectItem, { value: '', children: t('all') }),
+            jsx(SelectItem, { value: 'builtin', children: SOURCES.bundled }),
+            jsx(SelectItem, { value: 'user', children: SOURCES.user }),
+            jsx(SelectItem, { value: 'git', children: SOURCES.git })
           ] })
         ] }),
         jsx('span', { className: 'hermes-cat-count', children: `${filtered.length} ${t('plugins')}` })
