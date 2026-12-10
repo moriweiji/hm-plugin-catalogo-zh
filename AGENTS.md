@@ -1,5 +1,14 @@
 # Agent Instructions
 
+## 本项目：catalogo-zh（Hermes 桌面插件）
+
+在 Hermes Desktop 里新增「插件目录」页：本机已安装插件 + 官方市场，英文描述可译成简体中文。
+
+- 运行时代码只有 `desktop/plugin.js`（ESM + `@hermes/plugin-sdk`，无 JSX 语法，用 `jsx()` 调用）。
+- 改翻译引擎或提示词时同步升 `CACHE_VERSION`；地址/超时/缓存期限集中在文件顶部常量区。
+- 安装：`./install.sh`（只拷 `plugin.js` 到 `~/.hermes/desktop-plugins/catalogo-zh/`，不要把 `plugin.yaml` 一起拷）。
+- 验证：`cp desktop/plugin.js /tmp/check.mjs && node --check /tmp/check.mjs`，然后在侧栏点「插件目录」实测翻译。
+
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
 > **Architecture in one line:** Issues live in a local Dolt database
