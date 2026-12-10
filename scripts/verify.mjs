@@ -245,7 +245,9 @@ const checks = [
   ['收藏按钮阻止冒泡', /className: 'hermes-cat-fav'/.test(src) && /event\.stopPropagation\(\)\s*\n\s*onToggleFav\?\.\(entry\.name\)/.test(src)],
   ['收藏相关中英文案成对', ['tabFavorites', 'onlyFavorites', 'addFavorite', 'removeFavorite', 'savedAt', 'starsLabel', 'noFavorites']
     .every(key => (src.match(new RegExp('^    ' + key + ':', 'gm')) || []).length === 2)],
-  ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)]
+  ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)],
+  ['版本号用占位符（不写死）', /const PLUGIN_VERSION = '__PLUGIN_VERSION__'/.test(src)],
+  ['标题渲染拼接版本后缀', /\$\{versionSuffix\(\)\}/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {
@@ -257,12 +259,20 @@ if (!existsSync(DEST)) {
   console.error('FAIL: 安装副本不存在')
   process.exit(1)
 }
-const sha = p => createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 12)
-const a = sha(SRC)
-const b = sha(DEST)
-console.log(`源文件 ${a}  安装副本 ${b}`)
-if (a !== b) {
-  console.error('FAIL: 安装副本与源文件不一致')
+// 安装副本 = 源码把 __PLUGIN_VERSION__ 换成 plugin.yaml 的 version。
+// 直接比源码哈希没意义（注入后必然不同），要比「注入后的预期内容」。
+const yaml = readFileSync('plugin.yaml', 'utf8')
+const version = /^version:\s*"?([^"\n]+)"?\s*$/m.exec(yaml)?.[1]
+if (!version) {
+  console.error('FAIL: 读不到 plugin.yaml 的 version')
+  process.exit(1)
+}
+const expected = readFileSync(SRC, 'utf8').replaceAll('__PLUGIN_VERSION__', version)
+const actual = readFileSync(DEST, 'utf8')
+const sha = text => createHash('sha256').update(text).digest('hex').slice(0, 12)
+console.log(`源码 ${sha(readFileSync(SRC, 'utf8'))}  注入后 ${sha(expected)}  副本 ${sha(actual)}  (v${version})`)
+if (actual !== expected) {
+  console.error('FAIL: 安装副本与「源码 + 注入版本」不一致——可能没跑 install.sh，或副本来自旧版本')
   process.exit(1)
 }
 

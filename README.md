@@ -29,6 +29,8 @@ cd hm-plugin-catalogo-zh
 
 装完后在 Hermes 里按 `⌘K` 重载插件，侧栏出现「插件目录」。
 
+安装时 `install.sh` 会读 `plugin.yaml` 的 `version`，注入到 `plugin.js` 再落盘。界面标题旁的版本号来自这一处，升级版本只改 `plugin.yaml`。
+
 ### 手动安装
 
 不用脚本的话，把单个文件复制过去即可：
@@ -65,7 +67,7 @@ Object.keys(localStorage).filter(k => k.startsWith('catalogo-zh:')).forEach(k =>
 plugin.yaml              # 插件清单
 desktop/plugin.js        # 全部界面与翻译逻辑（单文件）
 dashboard/plugin_api.py  # 空路由，保留双端包结构
-install.sh               # 把 plugin.js 复制到 ~/.hermes/desktop-plugins/catalogo-zh
+install.sh               # 读 plugin.yaml 的 version 注入 plugin.js，再复制到 ~/.hermes/desktop-plugins/catalogo-zh
 scripts/verify.mjs       # 自检脚本（需要本机已装 Hermes）
 ```
 
@@ -75,7 +77,7 @@ scripts/verify.mjs       # 自检脚本（需要本机已装 Hermes）
 node scripts/verify.mjs
 ```
 
-脚本会读取真实的 `hermes plugins list --json`，逐项断言搜索、去重、来源归类、收藏等规则，并把源文件与安装副本做哈希比对。任一断言失败即退出码 1。
+脚本会读取真实的 `hermes plugins list --json`，逐项断言搜索、去重、来源归类、收藏等规则，并校验安装副本等于「源码 + plugin.yaml 注入的版本」。任一断言失败即退出码 1。
 
 ## 来源与许可
 

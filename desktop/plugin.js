@@ -29,6 +29,18 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'catalogo-zh'
+
+/**
+ * 版本号只有一个真相源：plugin.yaml 的 version 字段。
+ * 这里保留占位符，install.sh 安装时把它替换成真实版本再落盘到 desktop-plugins。
+ * 直接跑未注入的源码时不显示版本号，不报错。
+ */
+const PLUGIN_VERSION = '__PLUGIN_VERSION__'
+
+/** 标题旁的版本后缀；未注入（仍是占位符）时返回空串。 */
+function versionSuffix() {
+  return /^__PLUGIN_VERSION__$/.test(PLUGIN_VERSION) ? '' : ` v${PLUGIN_VERSION}`
+}
 const CATALOG_URL = 'https://hermes-agent.nousresearch.com/docs/api/plugins.json'
 
 /** 目标语言：简体中文。翻译服务和缓存 key 都依赖它，改动时同步升 CACHE_VERSION。 */
@@ -120,7 +132,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.3）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -970,7 +982,7 @@ function CatalogPage({ ctx }) {
       jsxs('div', { className: 'hermes-cat-head-top', children: [
         jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 0 }, children: [
           jsx('div', { className: 'hermes-cat-title', children: t('title') }),
-          jsx('div', { className: 'hermes-cat-sub', children: pending > 0 ? `${t('subtitle')} · ${t('translating')}` : t('subtitle') })
+          jsx('div', { className: 'hermes-cat-sub', children: `${pending > 0 ? `${t('subtitle')} · ${t('translating')}` : t('subtitle')}${versionSuffix()}` })
         ] }),
         jsxs('div', { className: 'hermes-cat-tabs', children: [
           jsx('button', {
