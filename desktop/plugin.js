@@ -49,6 +49,8 @@ const RETRY_DELAYS = [4000, 12000]
 const FIRST_SCREEN_COUNT = 6
 /** 视口预热 600px：约一屏，快滚时译文已就位，避免滚到眼前才变高。 */
 const VIEWPORT_MARGIN = '600px'
+/** 收藏夹存储 key：只存本机（localStorage），键=插件名，值=收藏时间戳(ms)。改结构时升 v1。 */
+const FAV_KEY = `${ID}:fav:v1`
 
 const CATEGORIES = {
   tools: '工具',
@@ -107,11 +109,18 @@ const LOCALES = {
     navLabel: 'Plugin Catalog',
     openLabel: 'Open plugin catalog',
     searchLabel: 'Search plugin catalog…',
-    installedHint: 'Read-only view. Toggle plugins in Settings → Plugins.'
+    installedHint: 'Read-only view. Toggle plugins in Settings → Plugins.',
+    tabFavorites: 'Favorites',
+    onlyFavorites: 'Favorites only',
+    addFavorite: 'Add to favorites',
+    removeFavorite: 'Remove from favorites',
+    savedAt: 'Saved',
+    starsLabel: 'stars',
+    noFavorites: 'No favorites yet — bookmark a plugin in the marketplace to keep it here.'
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.2）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.3）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -148,7 +157,14 @@ const LOCALES = {
     navLabel: '插件目录',
     openLabel: '打开插件目录',
     searchLabel: '搜索插件目录…',
-    installedHint: '此页只读；启用/停用请到 设置 → 插件。'
+    installedHint: '此页只读；启用/停用请到 设置 → 插件。',
+    tabFavorites: '收藏夹',
+    onlyFavorites: '只看收藏',
+    addFavorite: '加入收藏',
+    removeFavorite: '取消收藏',
+    savedAt: '收藏于',
+    starsLabel: '星',
+    noFavorites: '收藏夹还是空的：去「插件市场」点书签图标收进来。'
   }
 }
 
@@ -184,6 +200,13 @@ const CSS = `
 .hermes-cat-name{font-size:13px;font-weight:600;line-height:18px;color:var(--ui-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .hermes-cat-desc{font-size:12px;line-height:17px;min-height:51px;color:var(--ui-text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .hermes-cat-badges{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
+.hermes-cat-stars{font-size:11px;color:var(--ui-text-tertiary);white-space:nowrap;flex:none}
+.hermes-cat-fav{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ui-text-tertiary);cursor:pointer;flex:none}
+.hermes-cat-fav:hover{background:var(--chrome-action-hover);color:var(--ui-text-secondary)}
+.hermes-cat-fav[data-on=true]{color:var(--ui-accent);border-color:var(--ui-stroke-secondary)}
+.hermes-cat-favtime{font-size:11px;color:var(--ui-text-tertiary);white-space:nowrap}
+.hermes-cat-onlyfav{height:26px;padding:0 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--ui-text-secondary);font-size:12px;cursor:pointer;white-space:nowrap;flex:none}
+.hermes-cat-onlyfav[data-on=true]{background:var(--ui-fill-tertiary);border-color:var(--ui-stroke-secondary);color:var(--ui-text-primary);font-weight:600}
 .hermes-cat-detail{width:min(420px,46%);min-width:280px;border-left:1px solid var(--ui-stroke-secondary);padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;background:var(--ui-bg-editor)}
 .hermes-cat-detail-title{font-size:15px;font-weight:600;line-height:20px}
 .hermes-cat-detail-meta{font-size:11px;color:var(--ui-text-tertiary);line-height:16px}
@@ -315,7 +338,11 @@ function hayOf(entry) {
   const cached = hayCache.get(entry)
   if (cached) return cached
   const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
-  const value = { text, words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean)) }
+  const value = {
+    text,
+    name: String(entry.name ?? '').toLowerCase(),
+    words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean))
+  }
   hayCache.set(entry, value)
   return value
 }
@@ -325,11 +352,13 @@ function hayOf(entry) {
  * 两三个字母的英文词必须整词比：按「包含」比时实测 os 命中 2732/2972 条、ai 2072 条、ui 1121 条，
  * 整词只有 99 / 500 / 104 条——不整词比，搜「系统」「AI」等于没过滤。
  * 6 个字母以上的词仍允许包含比，救 code→coding、plugin→plugins 这类变形。
+ * 例外：插件名前缀永远算命中——名字短且唯一，打 obs 就该出 obsidian，不然边打边筛像坏了。
  */
 function termHit(hay, term) {
   const text = String(term ?? '').trim().toLowerCase()
   if (!text) return false
   if (!ASCII_WORD.test(text)) return hay.text.includes(text)
+  if (hay.name.startsWith(text)) return true
   if (hay.words.has(text) || hay.words.has(`${text}s`) || hay.words.has(`${text}es`)) return true
   return text.length >= 6 && hay.text.includes(text)
 }
@@ -417,6 +446,46 @@ function writeCache(text, out) {
   } catch {
     /* 存储不可用时静默跳过：翻译本身不受影响 */
   }
+}
+
+/** 读收藏夹。只接受 {名字: 毫秒时间戳}，脏数据整条丢弃，坏一份不影响整个列表。 */
+function readFavs() {
+  try {
+    const raw = localStorage.getItem(FAV_KEY)
+    if (!raw) return {}
+    const data = JSON.parse(raw)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+    const out = {}
+    for (const [name, at] of Object.entries(data)) {
+      if (typeof name === 'string' && name && Number.isFinite(at)) out[name] = at
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function writeFavs(favs) {
+  try {
+    localStorage.setItem(FAV_KEY, JSON.stringify(favs))
+  } catch {
+    /* 配额满/隐私模式：本轮仍可点，只是下次打开会丢 */
+  }
+}
+
+/** 收藏时间按本机时区显示 MM-DD HH:mm；跨年补年份，免得分不清是哪一年。 */
+function favTimeText(at) {
+  const date = new Date(at)
+  if (!Number.isFinite(date.getTime())) return ''
+  const pad = value => String(value).padStart(2, '0')
+  const stamp = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return date.getFullYear() === new Date().getFullYear() ? stamp : `${date.getFullYear()}-${stamp}`
+}
+
+/** 星数压缩：上万改「万」并留一位小数，行内不跟长数字抢宽度。 */
+function starText(stars) {
+  if (!Number.isFinite(stars) || stars <= 0) return ''
+  return stars >= 10000 ? `${(stars / 10000).toFixed(1)}万` : String(stars)
 }
 
 /** Google 429 后冷却 10 分钟：继续打只会更糟，期间直接用 MyMemory。 */
@@ -523,10 +592,13 @@ function useInstalled() {
 /* ---------- 组件 ---------- */
 
 // memo：父级每翻完一条就重渲染，未变化的行必须跳过，否则滚动时全列表重画会抖。
-const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef }) {
+const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef, favAt, onToggleFav }) {
   const [showOriginal, setShowOriginal] = useState(false)
   const rowRef = useRef(null)
   const text = descOf(entry)
+  // 已安装那条来源没有星数，别显示成「★」空挂。
+  const stars = kind === 'installed' ? '' : starText(entry.stars)
+  const faved = Boolean(favAt)
 
   // 视口懒翻：行进入可视区（提前 600px）且还没有译文时入队。
   // 缓存命中时 translate() 直接返回，不会发网络请求。
@@ -554,12 +626,39 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
       jsxs('div', { className: 'hermes-cat-row-top', children: [
         jsx(Codicon, { name: 'package', size: 14 }),
         jsx('span', { className: 'hermes-cat-name', children: entry.name }),
+        stars && jsx('span', {
+          className: 'hermes-cat-stars',
+          title: `${entry.stars} ${t('starsLabel')}`,
+          children: `★ ${stars}`
+        }),
         jsxs('div', { className: 'hermes-cat-badges', children: [
           kind === 'market' && entry.category && jsx(Badge, { variant: 'muted', children: categoryLabel(entry.category, t) }),
           kind === 'market' && entry.tier && jsx(Badge, { variant: entry.tier === 'official' ? 'default' : 'muted', children: tierLabel(entry.tier) }),
           kind === 'installed' && jsx(Badge, { variant: entry.status === 'enabled' ? 'default' : 'muted', children: statusLabel(entry.status) }),
           kind === 'installed' && entry.source && jsx(Badge, { variant: 'muted', children: sourceLabel(entry.source) })
-        ] })
+        ] }),
+        kind !== 'installed' && jsx('button', {
+          className: 'hermes-cat-fav',
+          'data-on': faved,
+          title: faved ? t('removeFavorite') : t('addFavorite'),
+          'aria-label': faved ? t('removeFavorite') : t('addFavorite'),
+          onClick: event => {
+            event.stopPropagation()
+            onToggleFav?.(entry.name)
+          },
+          children: jsx('svg', {
+            width: 14,
+            height: 14,
+            viewBox: '0 0 24 24',
+            fill: faved ? 'currentColor' : 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': true,
+            children: jsx('path', { d: 'M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z' })
+          })
+        })
       ] }),
       jsx('span', { className: 'hermes-cat-desc', children: desc }),
       jsxs('div', { className: 'hermes-cat-actions', children: [
@@ -582,15 +681,18 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
               },
               children: t('translate')
             }),
-        translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') })
+        translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') }),
+        favAt && jsx('span', { className: 'hermes-cat-favtime', children: `${t('savedAt')} ${favTimeText(favAt)}` })
       ] })
     ]
   })
 })
 
-function DetailPanel({ entry, kind, t, ctx, translated, onTranslate }) {
+function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onToggleFav }) {
   const [showOriginal, setShowOriginal] = useState(false)
   const text = entry.description ?? ''
+  const stars = kind === 'installed' ? '' : starText(entry.stars)
+  const faved = Boolean(favAt)
 
   // 打开详情时若还没有译文，补一次入队（缓存命中则瞬时返回）。
   useEffect(() => {
@@ -603,7 +705,7 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate }) {
     jsx('div', { className: 'hermes-cat-detail-title', children: entry.name }),
     jsxs('div', { className: 'hermes-cat-detail-meta', children: [
       kind === 'market'
-        ? `${t('by')} ${entry.maintainer ?? '—'} · ${tierLabel(entry.tier)} · ${categoryLabel(entry.category, t)}`
+        ? `${t('by')} ${entry.maintainer ?? '—'} · ${tierLabel(entry.tier)} · ${categoryLabel(entry.category, t)}${stars ? ` · ★ ${stars}` : ''}`
         : `${statusLabel(entry.status)} · ${sourceLabel(entry.source)}${entry.version ? ` · ${t('version')} ${entry.version}` : ''}`
     ] }),
     jsxs('div', { className: 'hermes-cat-actions', children: [
@@ -622,7 +724,16 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate }) {
           }),
       translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') })
     ] }),
+    favAt && jsx('div', { className: 'hermes-cat-hint', children: `${t('savedAt')} ${favTimeText(favAt)}` }),
     jsx('div', { className: 'hermes-cat-detail-desc', children: desc }),
+    kind !== 'installed' && jsx('div', { className: 'hermes-cat-actions', children: [
+      jsx(Button, {
+        variant: faved ? 'outline' : 'default',
+        size: 'sm',
+        onClick: () => onToggleFav?.(entry.name),
+        children: faved ? t('removeFavorite') : t('addFavorite')
+      })
+    ] }),
     kind === 'market' && entry.version && jsxs('div', { className: 'hermes-cat-detail-meta', children: [`${t('version')}: ${entry.version}`] }),
     kind === 'market' && (entry.platforms ?? []).length > 0 && jsxs('div', { className: 'hermes-cat-detail-meta', children: [`${t('platforms')}: ${entry.platforms.join(', ')}`] }),
     kind === 'installed' && jsx('div', { className: 'hermes-cat-hint', children: t('installedHint') }),
@@ -662,17 +773,32 @@ function CatalogPage({ ctx }) {
   const [searching, setSearching] = useState(false)
   const expandCacheRef = useRef(new Map())
   const [openName, setOpenName] = useState(null)
+  // 收藏夹：只存本机，键=插件名，值=收藏时间戳(ms)。懒读一次 localStorage，之后全靠 state 同步。
+  const [favs, setFavs] = useState(readFavs)
+  const [onlyFav, setOnlyFav] = useState(false)
   const listRef = useRef(null)
   const searchRef = useRef(null)
 
   const catalog = useCatalog()
   const installed = useInstalled()
+  // 收藏夹复用市场那份数据：能收藏的本来就是市场里的插件，只换过滤与排序。
   const active = tab === 'installed' ? installed : catalog
+  const marketEntries = catalog.data ?? []
   const rawEntries = active.data ?? []
   // 已安装列表先按 name 去重：同一插件可能注册多次（实测 4 个重复），既撞 key 也不该显示两遍。
-  const entries = useMemo(
-    () => (tab === 'installed' ? dedupeByName(rawEntries) : rawEntries),
-    [rawEntries, tab]
+  const entries = useMemo(() => {
+    if (tab === 'installed') return dedupeByName(rawEntries)
+    if (tab === 'favorites') {
+      // 收藏时间倒序（刚收的排最前）；同名极少，按名字兜底避免顺序抖动。
+      return marketEntries
+        .filter(entry => favs[entry.name])
+        .sort((a, b) => (favs[b.name] - favs[a.name]) || a.name.localeCompare(b.name))
+    }
+    return marketEntries
+  }, [tab, rawEntries, marketEntries, favs])
+  const favCount = useMemo(
+    () => marketEntries.filter(entry => favs[entry.name]).length,
+    [marketEntries, favs]
   )
   // 徽章也按去重后的数量显示，避免「已安装 76」而列表只有 72 条对不上。
   const installedCount = useMemo(() => dedupeByName(installed.data ?? []).length, [installed.data])
@@ -687,10 +813,11 @@ function CatalogPage({ ctx }) {
         if (!matchGroups(entry, activeGroups, mode)) return false
       } else if (!matchText(entry, needle)) return false
       if (tab === 'installed' && origin && originOf(entry) !== origin) return false
+      if (tab === 'market' && onlyFav && !favs[entry.name]) return false
       if (!filter) return true
       return tab === 'installed' ? entry.status === filter : (entry.category === filter || entry.tier === filter)
     })
-  }, [entries, search, filter, tab, origin, activeGroups, mode])
+  }, [entries, search, filter, tab, origin, activeGroups, mode, onlyFav, favs])
 
   const runSearch = useCallback(async () => {
     const raw = search.trim()
@@ -720,6 +847,17 @@ function CatalogPage({ ctx }) {
       setSearching(false)
     }
   }, [search])
+
+  // 收藏/取消：时间戳就是排序依据；改完立刻落盘，关掉应用再打开还在。
+  const toggleFav = useCallback(name => {
+    setFavs(prev => {
+      const next = { ...prev }
+      if (next[name]) delete next[name]
+      else next[name] = Date.now()
+      writeFavs(next)
+      return next
+    })
+  }, [])
 
   const options = useMemo(() => {
     if (tab === 'installed') {
@@ -854,6 +992,16 @@ function CatalogPage({ ctx }) {
               setOpenName(null)
             },
             children: `${t('tabMarket')} ${catalog.data?.length ?? ''}`
+          }),
+          jsx('button', {
+            className: 'hermes-cat-tab',
+            'data-active': tab === 'favorites',
+            onClick: () => {
+              setTab('favorites')
+              setFilter('')
+              setOpenName(null)
+            },
+            children: `${t('tabFavorites')} ${favCount || ''}`
           })
         ] })
       ] }),
@@ -905,6 +1053,12 @@ function CatalogPage({ ctx }) {
             ...options.map(option => jsx(SelectItem, { value: option.value, children: option.label }, option.value))
           ] })
         ] }),
+        tab === 'market' && jsx('button', {
+          className: 'hermes-cat-onlyfav',
+          'data-on': onlyFav,
+          onClick: () => setOnlyFav(value => !value),
+          children: t('onlyFavorites')
+        }),
         !needle && tab === 'installed' && jsxs(Select, { value: origin, onValueChange: setOrigin, children: [
           jsx(SelectTrigger, { className: 'hermes-cat-select', children: jsx(SelectValue, { placeholder: `${t('origin')}: ${t('all')}` }) }),
           jsx(SelectContent, { children: [
@@ -929,27 +1083,35 @@ function CatalogPage({ ctx }) {
           jsx('span', { children: t('error') }),
           jsx(Button, { variant: 'outline', size: 'sm', onClick: () => void active.refetch(), children: t('retry') })
         ] }),
-        active.isSuccess && filtered.length === 0 && jsx('div', { className: 'hermes-cat-empty', children: t('noResults') }),
+        active.isSuccess && filtered.length === 0 && jsx('div', {
+          className: 'hermes-cat-empty',
+          children: tab === 'favorites' && !needle ? t('noFavorites') : t('noResults')
+        }),
         filtered.map(entry => jsx(PluginRow, {
           // key 必须唯一：同名插件的不同来源/版本也会撞车，去重是兜底，这里再上一道保险。
           key: `${entry.id ?? entry.name}:${entry.source ?? ''}:${entry.version ?? ''}`,
           entry,
-          kind: tab,
+          // 收藏夹的条目仍按市场条目渲染（版本/仓库/安装按钮都在），只是在行尾多一个收藏时间。
+          kind: tab === 'installed' ? 'installed' : 'market',
           t,
           translated: translationFor(trans, entry),
           onTranslate: enqueue,
           rootRef: listRef,
           open: entry.name === openName,
-          onOpen: () => setOpenName(entry.name)
+          onOpen: () => setOpenName(entry.name),
+          favAt: favs[entry.name] ?? 0,
+          onToggleFav: toggleFav
         }))
       ] }),
       openEntry && jsx(DetailPanel, {
         entry: openEntry,
-        kind: tab,
+        kind: tab === 'installed' ? 'installed' : 'market',
         t,
         ctx,
         translated: translationFor(trans, openEntry),
-        onTranslate: enqueue
+        onTranslate: enqueue,
+        favAt: favs[openEntry.name] ?? 0,
+        onToggleFav: toggleFav
       })
     ] })
   ] })

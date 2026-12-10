@@ -132,16 +132,21 @@ console.log('去重后 key 全部唯一')
 // 智能搜索：扩词分组匹配（模糊=任一；精确=每组各命中一次）
 const FALLBACK_TERMS = { 记忆: ['memory', 'recall', 'hindsight', 'memo'], 搜索: ['search', 'query', 'find'] }
 const fallbackGroups = raw => raw.split(/\s+/).filter(Boolean).map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
-// 与 plugin.js 同一套规则：纯英文单词整词比（含复数），中文/多词按包含比，6 字母以上允许包含比。
+// 与 plugin.js 同一套规则：纯英文单词整词比（含复数），中文/多词按包含比，6 字母以上允许包含比，插件名前缀永远命中。
 const ASCII_WORD = /^[a-z0-9]+$/
 const hayOf = entry => {
   const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
-  return { text, words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean)) }
+  return {
+    text,
+    name: String(entry.name ?? '').toLowerCase(),
+    words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean))
+  }
 }
 const termHit = (hay, term) => {
   const text = String(term ?? '').trim().toLowerCase()
   if (!text) return false
   if (!ASCII_WORD.test(text)) return hay.text.includes(text)
+  if (hay.name.startsWith(text)) return true
   if (hay.words.has(text) || hay.words.has(`${text}s`) || hay.words.has(`${text}es`)) return true
   return text.length >= 6 && hay.text.includes(text)
 }
@@ -169,6 +174,19 @@ const twoTerms = fallbackGroups('记忆 搜索')
 const fuzzyHits = rows.filter(row => matchGroups(row, oneTerm, 'fuzzy'))
 const exactHits = rows.filter(row => matchGroups(row, twoTerms, 'exact'))
 console.log(`扩词匹配：记忆(模糊) 命中 ${fuzzyHits.length} 条；记忆+搜索(精确) 命中 ${exactHits.length} 条`)
+// 名前缀必须命中：拿一个真实插件名的前 3 个字母去搜，必须能搜回它自己。
+const sample = rows.find(row => /^[a-z][a-z0-9-]{5,}$/i.test(row.name ?? ''))
+if (!sample) {
+  console.error('FAIL: 已安装列表里找不到可测名前缀的样本')
+  process.exit(1)
+}
+const prefix = sample.name.slice(0, 3).toLowerCase()
+const prefixHits = rows.filter(row => matchGroups(row, [{ terms: [prefix] }], 'fuzzy'))
+console.log(`名前缀匹配：${prefix} 命中 ${prefixHits.length} 条（样本 ${sample.name}）`)
+if (!prefixHits.some(row => row.name === sample.name)) {
+  console.error('FAIL: 名前缀没命中样本自身，规则没生效')
+  process.exit(1)
+}
 if (fuzzyHits.length === 0) {
   console.error('FAIL: 模糊模式「记忆」一条都命中不了，扩词没生效')
   process.exit(1)
@@ -187,7 +205,7 @@ const checks = [
   ['originOf 按三分类归类', /function originOf\(entry\)/.test(src)],
   ['同名去重函数存在', /function dedupeByName\(rows\)/.test(src)],
   ['列表 key 含来源与版本', /key: `\$\{entry\.id \?\? entry\.name\}:\$\{entry\.source \?\? ''\}:\$\{entry\.version \?\? ''\}`/.test(src)],
-  ['已安装列表先过 dedupeByName', /tab === 'installed' \? dedupeByName\(rawEntries\) : rawEntries/.test(src)],
+  ['已安装列表先过 dedupeByName', /if \(tab === 'installed'\) return dedupeByName\(rawEntries\)/.test(src)],
   ['扩词调 llm.oneshot', /host\.request\(\s*'llm\.oneshot'/.test(src)],
   ['滑块默认模糊', /useState\('fuzzy'\)/.test(src)],
   ['精确/模糊两种匹配', /mode === 'exact' \? hits\.every\(Boolean\) : hits\.some\(Boolean\)/.test(src)],
@@ -214,7 +232,20 @@ const checks = [
   ['PluginRow 已 memo', /const PluginRow = memo\(/.test(src)],
   ['描述区定高', /\.hermes-cat-desc\{[^}]*min-height:51px/.test(src)],
   ['操作区定高', /\.hermes-cat-actions\{[^}]*min-height:26px/.test(src)],
-  ['预热 600px', /VIEWPORT_MARGIN = '600px'/.test(src)]
+  ['预热 600px', /VIEWPORT_MARGIN = '600px'/],
+  ['三个页签（含收藏夹）', /tab === 'favorites'/.test(src) && /t\('tabFavorites'\)/.test(src)],
+  ['收藏存本机且 key 有版本前缀', /FAV_KEY/.test(src) && /fav:v1/.test(src) && /localStorage\.setItem\(FAV_KEY/.test(src)],
+  ['收藏夹按收藏时间倒序', /favs\[b\.name\] - favs\[a\.name\]/.test(src)],
+  ['收藏夹复用市场数据', /marketEntries\.filter\(entry => favs\[entry\.name\]\)/.test(src)],
+  ['行内显示星数', /starText\(entry\.stars\)/.test(src) && /★ \$\{stars\}/.test(src)],
+  ['星数上万压成万', /toFixed\(1\)\}万/.test(src)],
+  ['收藏时间可读且补零', /function favTimeText\(at\)/.test(src) && /padStart\(2, '0'\)/.test(src)],
+  ['收藏夹空态有专门文案', /t\('noFavorites'\)/.test(src)],
+  ['市场页有只看收藏开关', /onlyFav && !favs\[entry\.name\]/.test(src) && /t\('onlyFavorites'\)/.test(src)],
+  ['收藏按钮阻止冒泡', /className: 'hermes-cat-fav'/.test(src) && /event\.stopPropagation\(\)\s*\n\s*onToggleFav\?\.\(entry\.name\)/.test(src)],
+  ['收藏相关中英文案成对', ['tabFavorites', 'onlyFavorites', 'addFavorite', 'removeFavorite', 'savedAt', 'starsLabel', 'noFavorites']
+    .every(key => (src.match(new RegExp('^    ' + key + ':', 'gm')) || []).length === 2)],
+  ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {
