@@ -74,6 +74,12 @@ const LOCALES = {
     tabInstalled: 'Installed',
     tabMarket: 'Market',
     searchPlaceholder: 'Search plugins…',
+    search: 'Search',
+    searching: 'Reading…',
+    fuzzy: 'Fuzzy',
+    exact: 'Exact',
+    searchTerms: 'Terms',
+    searchDegraded: 'Model unavailable — searched raw text',
     searchHint: 'Try token, memory, web…',
     category: 'Category',
     tier: 'Tier',
@@ -105,10 +111,16 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.5）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.0）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
+    search: '搜索',
+    searching: '识别中…',
+    fuzzy: '模糊',
+    exact: '精确',
+    searchTerms: '关键词',
+    searchDegraded: '模型未响应，已按原文搜索',
     searchHint: '试试 token、记忆、网页…',
     category: '分类',
     tier: '层级',
@@ -152,11 +164,17 @@ const CSS = `
 .hermes-cat-tools{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .hermes-cat-search{flex:1;min-width:0}
 .hermes-cat-search input{font-size:13px;height:32px;min-width:0}
-.hermes-cat-searchbox{display:flex;align-items:center;gap:8px;padding:6px 14px;border:1px solid var(--ui-stroke-secondary);border-radius:10px;background:var(--ui-bg-elevated);flex:1;min-width:240px;min-height:36px}
+.hermes-cat-searchbox{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 14px;border:1px solid var(--ui-stroke-secondary);border-radius:10px;background:var(--ui-bg-elevated);flex:1;min-width:240px;min-height:36px}
 .hermes-cat-searchbox .hermes-cat-search{flex:1;min-width:0}
 .hermes-cat-searchbox:focus-within{border-color:var(--ui-accent)}
 .hermes-cat-select{height:30px;min-width:110px;font-size:12px}
 .hermes-cat-count{font-size:11px;color:var(--ui-text-tertiary);white-space:nowrap}
+.hermes-cat-searchwrap{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.hermes-cat-searchbtn{flex:none;white-space:nowrap;height:28px}
+.hermes-cat-mode{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--ui-text-tertiary);white-space:nowrap}
+.hermes-cat-mode input[type=range]{width:56px;accent-color:var(--ui-accent)}
+.hermes-cat-searchnote{display:flex;align-items:center;gap:6px;padding:0 2px 8px;font-size:11px;color:var(--ui-text-tertiary);min-width:0}
+.hermes-cat-terms{color:var(--ui-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hermes-cat-body{display:flex;min-height:0;flex:1;background:var(--ui-bg-editor)}
 .hermes-cat-list{flex:1;min-width:0;overflow-y:auto;padding:8px;overscroll-behavior:contain;background:var(--ui-bg-editor)}
 .hermes-cat-row{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:8px;cursor:pointer;border:1px solid transparent;transition:background .12s,border-color .12s}
@@ -227,6 +245,87 @@ function dedupeByName(rows) {
 
 function statusLabel(key) {
   return STATUS[key] ?? key
+}
+
+/** 模型扩词最多等这么久，超时就按原文搜：实测扩一个词要 2–6 秒，4 秒是「够快出结果」和「不让人干等」的折中。 */
+const SEARCH_MODEL_TIMEOUT_MS = 4000
+/** 同一个搜索词 5 分钟内复用扩词结果，避免重复请求模型。 */
+const EXPAND_CACHE_MS = 5 * 60 * 1000
+
+const EXPAND_INSTRUCTIONS = [
+  '把用户的搜索词扩成中英文检索词，用于在本机插件列表里查找。',
+  '用户可能输入中文或英文；每个搜索词都要同时给出中文和英文说法，',
+  '包括常见同义词、缩写和产品常见叫法（例如 记忆 → memory / recall / hindsight）。',
+  '只输出 JSON，不要解释，格式：',
+  '{"groups":[{"q":"用户原词","terms":["中文说法","english term"]}]}',
+  '每个 group 的 terms 最多 5 个，必须包含用户原词本身。'
+].join('')
+
+/** 模型不可用时的本地兜底：只认少量高频词，保证搜索不退化成「只能搜英文」。 */
+const FALLBACK_TERMS = {
+  记忆: ['memory', 'recall', 'hindsight', 'memo'],
+  主题: ['theme', 'skin', 'appearance'],
+  搜索: ['search', 'query', 'find'],
+  网页: ['web', 'browser', 'page'],
+  图像: ['image', 'picture', 'vision'],
+  图片: ['image', 'picture', 'vision'],
+  视频: ['video', 'movie'],
+  语音: ['voice', 'audio', 'speech', 'tts'],
+  代码: ['code', 'coding', 'dev'],
+  看板: ['kanban', 'board', 'task'],
+  任务: ['task', 'job', 'cron'],
+  翻译: ['translate', 'translation', 'locale'],
+  插件: ['plugin', 'extension'],
+  模型: ['model', 'llm'],
+  会话: ['session', 'chat', 'conversation'],
+  数据库: ['database', 'sql', 'db'],
+  通知: ['notify', 'notification', 'alert'],
+  日志: ['log', 'logging', 'trace'],
+  安全: ['security', 'guard', 'permission'],
+  主题包: ['theme', 'theme pack']
+}
+
+function fallbackGroups(raw) {
+  return raw
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
+}
+
+/** 精确=每个用户词各命中一次（组间都要有）；模糊=任意一个词命中即可。 */
+function matchGroups(entry, groups, mode) {
+  if (!groups.length) return true
+  const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  const hits = groups.map(group =>
+    group.terms.some(term => {
+      const text = String(term ?? '').trim().toLowerCase()
+      return text.length > 0 && hay.includes(text)
+    })
+  )
+  return mode === 'exact' ? hits.every(Boolean) : hits.some(Boolean)
+}
+
+/** 调 Hermes 默认模型把搜索词扩成中英分组；失败就抛给调用方降级。 */
+async function expandGroups(raw) {
+  const result = await host.request(
+    'llm.oneshot',
+    { instructions: EXPAND_INSTRUCTIONS, input: raw, max_tokens: 300, temperature: 0 },
+    SEARCH_MODEL_TIMEOUT_MS
+  )
+  const text = String(result?.text ?? '')
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) throw new Error('no json in reply')
+  const parsed = JSON.parse(text.slice(start, end + 1))
+  const groups = (Array.isArray(parsed?.groups) ? parsed.groups : [])
+    .filter(group => group && typeof group.q === 'string')
+    .map(group => ({
+      q: group.q,
+      terms: [...new Set([group.q, ...(Array.isArray(group.terms) ? group.terms : [])].map(term => String(term ?? '').trim()).filter(Boolean))].slice(0, 6)
+    }))
+    .filter(group => group.terms.length > 0)
+  if (!groups.length) throw new Error('empty groups')
+  return groups
 }
 
 function matchText(entry, needle) {
@@ -519,6 +618,11 @@ function CatalogPage({ ctx }) {
   const [filter, setFilter] = useState('')
   // 来源筛选只在「已安装」页生效：空串=全部，可选内置/用户/Git。
   const [origin, setOrigin] = useState('')
+  // 智能搜索：模糊/精确两档，默认模糊（日常多是按类型找插件）。
+  const [mode, setMode] = useState('fuzzy')
+  const [activeSearch, setActiveSearch] = useState(null)
+  const [searching, setSearching] = useState(false)
+  const expandCacheRef = useRef(new Map())
   const [openName, setOpenName] = useState(null)
   const listRef = useRef(null)
   const searchRef = useRef(null)
@@ -536,14 +640,44 @@ function CatalogPage({ ctx }) {
   const installedCount = useMemo(() => dedupeByName(installed.data ?? []).length, [installed.data])
   const needle = search.trim().toLowerCase()
 
+  // 点过搜索按钮且关键词没变时，按扩词分组匹配；否则退回输入即过滤的字面匹配。
+  const activeGroups = activeSearch && activeSearch.raw === search.trim() ? activeSearch.groups : null
+
   const filtered = useMemo(() => {
     return entries.filter(entry => {
-      if (!matchText(entry, needle)) return false
+      if (activeGroups) {
+        if (!matchGroups(entry, activeGroups, mode)) return false
+      } else if (!matchText(entry, needle)) return false
       if (tab === 'installed' && origin && originOf(entry) !== origin) return false
       if (!filter) return true
       return tab === 'installed' ? entry.status === filter : (entry.category === filter || entry.tier === filter)
     })
-  }, [entries, search, filter, tab, origin])
+  }, [entries, search, filter, tab, origin, activeGroups, mode])
+
+  const runSearch = useCallback(async () => {
+    const raw = search.trim()
+    if (!raw) {
+      setActiveSearch(null)
+      return
+    }
+    setSearching(true)
+    const cached = expandCacheRef.current.get(raw)
+    if (cached && Date.now() - cached.at < EXPAND_CACHE_MS) {
+      setActiveSearch({ raw, groups: cached.groups, degraded: false })
+      setSearching(false)
+      return
+    }
+    try {
+      const groups = await expandGroups(raw)
+      expandCacheRef.current.set(raw, { groups, at: Date.now() })
+      setActiveSearch({ raw, groups, degraded: false })
+    } catch (error) {
+      // 模型不可用也要能搜：退回原文 + 本地高频词表，并在结果行说明。
+      setActiveSearch({ raw, groups: fallbackGroups(raw), degraded: true })
+    } finally {
+      setSearching(false)
+    }
+  }, [search])
 
   const options = useMemo(() => {
     if (tab === 'installed') {
@@ -682,14 +816,46 @@ function CatalogPage({ ctx }) {
         ] })
       ] }),
       jsxs('div', { className: 'hermes-cat-tools', children: [
-        jsx('div', { className: 'hermes-cat-searchbox', children: jsx(SearchField, {
-          value: search,
-          onChange: setSearch,
-          placeholder: t('searchPlaceholder'),
-          containerClassName: 'hermes-cat-search',
-          inputRef: searchRef,
-          hints: [t('searchHint')]
-        }) }),
+        jsx('div', {
+          className: 'hermes-cat-searchbox',
+          onKeyDown: event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              void runSearch()
+            }
+          },
+          children: [
+            jsx(SearchField, {
+              value: search,
+              onChange: setSearch,
+              placeholder: t('searchPlaceholder'),
+              containerClassName: 'hermes-cat-search',
+              inputRef: searchRef,
+              hints: [t('searchHint')]
+            }),
+            jsx(Button, {
+              variant: 'default',
+              size: 'sm',
+              className: 'hermes-cat-searchbtn',
+              disabled: searching,
+              onClick: () => void runSearch(),
+              children: searching ? t('searching') : t('search')
+            })
+          ]
+        }),
+        jsxs('label', { className: 'hermes-cat-mode', children: [
+          jsx('span', { children: t('fuzzy') }),
+          jsx('input', {
+            type: 'range',
+            min: 0,
+            max: 1,
+            step: 1,
+            value: mode === 'exact' ? 1 : 0,
+            'aria-label': `${t('fuzzy')} / ${t('exact')}`,
+            onChange: event => setMode(Number(event.target.value) === 1 ? 'exact' : 'fuzzy')
+          }),
+          jsx('span', { children: t('exact') })
+        ] }),
         !needle && jsxs(Select, { value: filter, onValueChange: setFilter, children: [
           jsx(SelectTrigger, { className: 'hermes-cat-select', children: jsx(SelectValue, { placeholder: `${tab === 'installed' ? t('status') : t('category')}: ${t('all')}` }) }),
           jsx(SelectContent, { children: [
@@ -707,7 +873,11 @@ function CatalogPage({ ctx }) {
           ] })
         ] }),
         jsx('span', { className: 'hermes-cat-count', children: `${filtered.length} ${t('plugins')}` })
-      ] })
+      ] }),
+      activeGroups && jsxs('div', { className: 'hermes-cat-searchnote', children: [
+        jsx('span', { children: activeSearch.degraded ? t('searchDegraded') : t('searchTerms') }),
+        !activeSearch.degraded && jsx('span', { className: 'hermes-cat-terms', children: [...new Set(activeGroups.flatMap(group => group.terms))].join(' / ') })
+      ] }),
     ] }),
     jsxs('div', { className: 'hermes-cat-body', children: [
       jsxs('div', { ref: listRef, className: 'hermes-cat-list', children: [

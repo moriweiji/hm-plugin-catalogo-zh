@@ -129,12 +129,47 @@ if (keySet.size !== deduped.length) {
 }
 console.log('去重后 key 全部唯一')
 
+// 智能搜索：扩词分组匹配（模糊=任一；精确=每组各命中一次）
+const FALLBACK_TERMS = { 记忆: ['memory', 'recall', 'hindsight', 'memo'], 搜索: ['search', 'query', 'find'] }
+const fallbackGroups = raw => raw.split(/\s+/).filter(Boolean).map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
+const matchGroups = (entry, groups, mode) => {
+  if (!groups.length) return true
+  const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  const hits = groups.map(group => group.terms.some(term => {
+    const text = String(term ?? '').trim().toLowerCase()
+    return text.length > 0 && hay.includes(text)
+  }))
+  return mode === 'exact' ? hits.every(Boolean) : hits.some(Boolean)
+}
+const oneTerm = fallbackGroups('记忆')
+const twoTerms = fallbackGroups('记忆 搜索')
+const fuzzyHits = rows.filter(row => matchGroups(row, oneTerm, 'fuzzy'))
+const exactHits = rows.filter(row => matchGroups(row, twoTerms, 'exact'))
+console.log(`扩词匹配：记忆(模糊) 命中 ${fuzzyHits.length} 条；记忆+搜索(精确) 命中 ${exactHits.length} 条`)
+if (fuzzyHits.length === 0) {
+  console.error('FAIL: 模糊模式「记忆」一条都命中不了，扩词没生效')
+  process.exit(1)
+}
+if (exactHits.length > fuzzyHits.length) {
+  console.error('FAIL: 精确模式结果比模糊还多，AND/OR 用反了')
+  process.exit(1)
+}
+if (!fuzzyHits.some(row => /memory|recall|hindsight/i.test(row.description ?? row.name))) {
+  console.error('FAIL: 模糊命中里没有 memory/recall 相关插件，扩词没起作用')
+  process.exit(1)
+}
+
 const src = readFileSync(SRC, 'utf8')
 const checks = [
   ['originOf 按三分类归类', /function originOf\(entry\)/.test(src)],
   ['同名去重函数存在', /function dedupeByName\(rows\)/.test(src)],
   ['列表 key 含来源与版本', /key: `\$\{entry\.id \?\? entry\.name\}:\$\{entry\.source \?\? ''\}:\$\{entry\.version \?\? ''\}`/.test(src)],
   ['已安装列表先过 dedupeByName', /tab === 'installed' \? dedupeByName\(rawEntries\) : rawEntries/.test(src)],
+  ['扩词调 llm.oneshot', /host\.request\(\s*'llm\.oneshot'/.test(src)],
+  ['滑块默认模糊', /useState\('fuzzy'\)/.test(src)],
+  ['精确/模糊两种匹配', /mode === 'exact' \? hits\.every\(Boolean\) : hits\.some\(Boolean\)/.test(src)],
+  ['模型失败有本地降级', /fallbackGroups\(raw\)/.test(src)],
+  ['结果行显示扩出的词', /activeGroups\.flatMap\(group => group\.terms\)/.test(src)],
   ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(''\)/.test(src)],
   ['来源参与过滤', /origin && originOf\(entry\) !== origin/.test(src)],
   ['catalog 标签归一表存在', /const CATALOG_SOURCES = \{ official: '市场·官方', community: '市场·社区' \}/.test(src)],
