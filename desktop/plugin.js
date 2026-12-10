@@ -25,7 +25,7 @@ import {
   usePluginI18n,
   useQuery
 } from '@hermes/plugin-sdk'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'catalogo-zh'
@@ -40,6 +40,15 @@ const CACHE_VERSION = 'v1'
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 /** 单条描述最多翻 1500 字符：长描述截断翻译，避免免费端点的 URL 长度上限。 */
 const MAX_CHARS = 1500
+/** 队列间隔 1200ms：Google 免费端点对连续请求敏感，300ms 实测连发 40 条后被 429。 */
+const QUEUE_GAP_MS = 1200
+/** 单条最多尝试 3 次；退避 4s / 12s，给限流留恢复时间。 */
+const MAX_ATTEMPTS = 3
+const RETRY_DELAYS = [4000, 12000]
+/** 首屏自动翻 6 条：再多了会撞限流，剩下的滑到眼前再翻。 */
+const FIRST_SCREEN_COUNT = 6
+/** 视口预热 600px：约一屏，快滚时译文已就位，避免滚到眼前才变高。 */
+const VIEWPORT_MARGIN = '600px'
 
 const CATEGORIES = {
   tools: '工具',
@@ -75,7 +84,11 @@ const LOCALES = {
     translate: 'Translate',
     translating: 'Translating…',
     showOriginal: 'Show original',
+    showTranslation: 'Show translation',
     translatedTag: 'Chinese',
+    pending: 'queue',
+    translating: 'translating…',
+    noResults: 'No plugins match your search.',
     by: 'by',
     repository: 'Repository',
     docs: 'Documentation',
@@ -89,7 +102,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，描述可一键译成中文',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.3）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -105,7 +118,11 @@ const LOCALES = {
     translate: '翻译描述',
     translating: '翻译中…',
     showOriginal: '显示原文',
+    showTranslation: '显示译文',
     translatedTag: '中文',
+    pending: '待翻',
+    translating: '翻译中…',
+    noResults: '没有匹配的插件。',
     by: '作者',
     repository: '仓库',
     docs: '文档',
@@ -143,13 +160,13 @@ const CSS = `
 .hermes-cat-row[data-open=true]{background:var(--ui-fill-tertiary);border-color:var(--ui-stroke-secondary)}
 .hermes-cat-row-top{display:flex;align-items:center;gap:8px;min-width:0}
 .hermes-cat-name{font-size:13px;font-weight:600;line-height:18px;color:var(--ui-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.hermes-cat-desc{font-size:12px;line-height:17px;color:var(--ui-text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hermes-cat-desc{font-size:12px;line-height:17px;min-height:51px;color:var(--ui-text-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .hermes-cat-badges{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
 .hermes-cat-detail{width:min(420px,46%);min-width:280px;border-left:1px solid var(--ui-stroke-secondary);padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;background:var(--ui-bg-editor)}
 .hermes-cat-detail-title{font-size:15px;font-weight:600;line-height:20px}
 .hermes-cat-detail-meta{font-size:11px;color:var(--ui-text-tertiary);line-height:16px}
 .hermes-cat-detail-desc{font-size:12px;line-height:18px;color:var(--ui-text-secondary);white-space:pre-wrap}
-.hermes-cat-actions{display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap}
+.hermes-cat-actions{display:flex;align-items:center;gap:8px;margin-top:4px;min-height:26px;flex-wrap:wrap}
 .hermes-cat-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px;color:var(--ui-text-secondary);text-align:center;font-size:12px}
 .hermes-cat-hint{font-size:11px;color:var(--ui-text-tertiary);line-height:16px}
 `
@@ -174,6 +191,17 @@ function matchText(entry, needle) {
   if (!needle) return true
   const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
   return needle.split(/\s+/).filter(Boolean).every(token => hay.includes(token))
+}
+
+/** 描述统一取 trim 后的文本：入队与写缓存都用 trim，比较口径必须一致，否则尾部换行会让译文永远对不上。 */
+function descOf(entry) {
+  return (entry.description ?? '').trim()
+}
+
+/** 取某条目的有效译文：只有记录里的原文与当前描述一致才算数（描述变了自动失效）。 */
+function translationFor(trans, entry) {
+  const hit = trans[entry.name]
+  return hit && hit.text === descOf(entry) ? hit.out : null
 }
 
 /* ---------- 翻译：Google → MyMemory → 原文 ---------- */
@@ -212,9 +240,18 @@ function writeCache(text, out) {
   }
 }
 
+/** Google 429 后冷却 10 分钟：继续打只会更糟，期间直接用 MyMemory。 */
+let googleCooldownUntil = 0
+const GOOGLE_COOLDOWN_MS = 10 * 60 * 1000
+
 async function googleTranslate(text, signal) {
+  if (Date.now() < googleCooldownUntil) return null
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(TARGET_LANG)}&dt=t&q=${encodeURIComponent(text.slice(0, MAX_CHARS))}`
   const response = await fetch(url, { signal, credentials: 'omit' })
+  if (response.status === 429) {
+    googleCooldownUntil = Date.now() + GOOGLE_COOLDOWN_MS
+    return null
+  }
   if (!response.ok) return null
   const data = await response.json()
   const segments = Array.isArray(data?.[0]) ? data[0] : []
@@ -224,14 +261,29 @@ async function googleTranslate(text, signal) {
 }
 
 async function myMemoryTranslate(text, signal) {
-  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 450))}&langpair=${encodeURIComponent(`en|${TARGET_LANG}`)}`
-  const response = await fetch(url, { signal, credentials: 'omit' })
-  if (!response.ok) return null
-  const data = await response.json()
-  const out = data?.responseData?.translatedText
-  if (!out || /WARNING: YOU USED ALL/i.test(out)) return null
-  if (out.toLowerCase() === text.toLowerCase()) return null
-  return String(out)
+  // 匿名额度按字符计费，端点建议单次 ≤450 字符；长文本按 450 分段翻再拼，最多 3 段。
+  const chunks = []
+  for (let i = 0; i < text.length && i < MAX_CHARS && chunks.length < 3; i += 450) {
+    chunks.push(text.slice(i, i + 450))
+  }
+  const parts = []
+  for (const chunk of chunks) {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=${encodeURIComponent(`en|${TARGET_LANG}`)}`
+    const response = await fetch(url, { signal, credentials: 'omit' })
+    if (!response.ok) continue
+    const data = await response.json()
+    const out = data?.responseData?.translatedText
+    if (!out || /WARNING: YOU USED ALL/i.test(out)) continue
+    if (out.toLowerCase() === chunk.toLowerCase()) continue
+    parts.push(String(out))
+  }
+  // 部分段落成功也返回：宁可显示不完整的中文，也不退回整段英文。
+  return parts.length > 0 ? parts.join(' … ') : null
+}
+
+/** 每个来源独立超时：Google 不通时不能把共用的 15 秒预算耗光，否则 MyMemory 还没开始就超时。 */
+function withTimeout(outerSignal, ms) {
+  return outerSignal ? AbortSignal.any([outerSignal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
 }
 
 async function translate(text, outerSignal) {
@@ -241,20 +293,16 @@ async function translate(text, outerSignal) {
   const hit = readCache(clean)
   if (hit) return hit
 
-  // 单次翻译 15 秒上限：免费端点偶发慢响应，超时直接换下一个来源。
-  const signal = outerSignal
-    ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)])
-    : AbortSignal.timeout(15000)
-
+  // 单次上限 10s / 30s：Google 快失败快切换；MyMemory 分段串行，给足 30s。
   let out = null
   try {
-    out = await googleTranslate(clean, signal)
+    out = await googleTranslate(clean, withTimeout(outerSignal, 10000))
   } catch {
     out = null
   }
   if (!out) {
     try {
-      out = await myMemoryTranslate(clean, signal)
+      out = await myMemoryTranslate(clean, withTimeout(outerSignal, 30000))
     } catch {
       out = null
     }
@@ -295,56 +343,31 @@ function useInstalled() {
 
 /* ---------- 组件 ---------- */
 
-function TranslateButton({ text, t, onTranslated }) {
-  const [translated, setTranslated] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+// memo：父级每翻完一条就重渲染，未变化的行必须跳过，否则滚动时全列表重画会抖。
+const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef }) {
+  const [showOriginal, setShowOriginal] = useState(false)
+  const rowRef = useRef(null)
+  const text = descOf(entry)
 
-  const run = async () => {
-    if (busy) return
-    if (translated) {
-      setTranslated(null)
-      onTranslated?.(null)
-      return
-    }
-    setBusy(true)
-    setFailed(false)
-    try {
-      const out = await translate(text)
-      if (out) {
-        setTranslated(out)
-        onTranslated?.(out)
-      } else {
-        setFailed(true)
+  // 视口懒翻：行进入可视区（提前 600px）且还没有译文时入队。
+  // 缓存命中时 translate() 直接返回，不会发网络请求。
+  useEffect(() => {
+    const el = rowRef.current
+    if (!el || translated || !text) return
+    const observer = new IntersectionObserver(rows => {
+      if (rows.some(row => row.isIntersecting)) {
+        observer.disconnect()
+        onTranslate?.(entry)
       }
-    } catch {
-      setFailed(true)
-    } finally {
-      setBusy(false)
-    }
-  }
+    }, { root: rootRef?.current ?? null, rootMargin: VIEWPORT_MARGIN })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [entry.name, translated, text])
 
-  return jsxs('div', { className: 'hermes-cat-actions', children: [
-    jsx(Button, {
-      variant: 'ghost',
-      size: 'micro',
-      disabled: busy,
-      onClick: event => {
-        event.stopPropagation()
-        void run()
-      },
-      children: busy ? t('translating') : translated ? t('showOriginal') : t('translate')
-    }),
-    translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') }),
-    failed && jsx('span', { className: 'hermes-cat-hint', children: t('retry') })
-  ] })
-}
-
-function PluginRow({ entry, kind, open, onOpen, t }) {
-  const [text, setText] = useState(null)
-  const desc = text ?? entry.description ?? ''
+  const desc = translated && !showOriginal ? translated : text
 
   return jsxs('div', {
+    ref: rowRef,
     className: 'hermes-cat-row',
     'data-open': open,
     onClick: () => onOpen(entry),
@@ -360,59 +383,42 @@ function PluginRow({ entry, kind, open, onOpen, t }) {
         ] })
       ] }),
       jsx('span', { className: 'hermes-cat-desc', children: desc }),
-      jsx(TranslateButton, { text: entry.description ?? '', t, onTranslated: setText })
+      jsxs('div', { className: 'hermes-cat-actions', children: [
+        translated
+          ? jsx(Button, {
+              variant: 'ghost',
+              size: 'micro',
+              onClick: event => {
+                event.stopPropagation()
+                setShowOriginal(value => !value)
+              },
+              children: showOriginal ? t('showTranslation') : t('showOriginal')
+            })
+          : jsx(Button, {
+              variant: 'ghost',
+              size: 'micro',
+              onClick: event => {
+                event.stopPropagation()
+                onTranslate?.(entry)
+              },
+              children: t('translate')
+            }),
+        translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') })
+      ] })
     ]
   })
-}
+})
 
-function DetailPanel({ entry, kind, t, ctx }) {
-  const [text, setText] = useState(null)
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+function DetailPanel({ entry, kind, t, ctx, translated, onTranslate }) {
+  const [showOriginal, setShowOriginal] = useState(false)
+  const text = entry.description ?? ''
 
-  // 打开即自动翻译一次；结果进缓存，来回切换不重复请求。
+  // 打开详情时若还没有译文，补一次入队（缓存命中则瞬时返回）。
   useEffect(() => {
-    let cancelled = false
-    const controller = new AbortController()
-    setText(null)
-    setFailed(false)
-    setBusy(true)
-    translate(entry.description ?? '', controller.signal)
-      .then(out => {
-        if (!cancelled && out) setText(out)
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true)
-      })
-      .finally(() => {
-        if (!cancelled) setBusy(false)
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
+    if (!translated) onTranslate?.(entry)
   }, [entry.name])
 
-  const translated = text !== null
-
-  const toggle = async () => {
-    if (busy) return
-    if (translated) {
-      setText(null)
-      return
-    }
-    setBusy(true)
-    setFailed(false)
-    try {
-      const out = await translate(entry.description ?? '')
-      if (out) setText(out)
-      else setFailed(true)
-    } catch {
-      setFailed(true)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const desc = translated && !showOriginal ? translated : text
 
   return jsxs('div', { className: 'hermes-cat-detail', children: [
     jsx('div', { className: 'hermes-cat-detail-title', children: entry.name }),
@@ -422,17 +428,22 @@ function DetailPanel({ entry, kind, t, ctx }) {
         : `${statusLabel(entry.status)} · ${sourceLabel(entry.source)}${entry.version ? ` · ${t('version')} ${entry.version}` : ''}`
     ] }),
     jsxs('div', { className: 'hermes-cat-actions', children: [
-      jsx(Button, {
-        variant: 'ghost',
-        size: 'micro',
-        disabled: busy,
-        onClick: () => void toggle(),
-        children: busy ? t('translating') : translated ? t('showOriginal') : t('translate')
-      }),
-      translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') }),
-      failed && jsx('span', { className: 'hermes-cat-hint', children: t('retry') })
+      translated
+        ? jsx(Button, {
+            variant: 'ghost',
+            size: 'micro',
+            onClick: () => setShowOriginal(value => !value),
+            children: showOriginal ? t('showTranslation') : t('showOriginal')
+          })
+        : jsx(Button, {
+            variant: 'ghost',
+            size: 'micro',
+            onClick: () => onTranslate?.(entry),
+            children: t('translate')
+          }),
+      translated && jsx(Badge, { variant: 'muted', children: t('translatedTag') })
     ] }),
-    jsx('div', { className: 'hermes-cat-detail-desc', children: translated ? text : entry.description ?? '' }),
+    jsx('div', { className: 'hermes-cat-detail-desc', children: desc }),
     kind === 'market' && entry.version && jsxs('div', { className: 'hermes-cat-detail-meta', children: [`${t('version')}: ${entry.version}`] }),
     kind === 'market' && (entry.platforms ?? []).length > 0 && jsxs('div', { className: 'hermes-cat-detail-meta', children: [`${t('platforms')}: ${entry.platforms.join(', ')}`] }),
     kind === 'installed' && jsx('div', { className: 'hermes-cat-hint', children: t('installedHint') }),
@@ -492,6 +503,90 @@ function CatalogPage({ ctx }) {
     ]
   }, [tab])
 
+  // 译文表：name -> 中文。缓存优先，未命中的走队列。
+  const [trans, setTrans] = useState({})
+  const [pending, setPending] = useState(0)
+  const queueRef = useRef([])
+  const inflightRef = useRef(new Set())
+  const pumpingRef = useRef(false)
+  const aliveRef = useRef(true)
+
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+
+  // 缓存优先：列表一变就同步读一遍 localStorage，命中零请求、瞬时显示中文。
+  useEffect(() => {
+    setTrans(prev => {
+      const next = { ...prev }
+      let changed = false
+      for (const entry of entries) {
+        if (next[entry.name]) continue
+        const source = descOf(entry)
+        const hit = readCache(source)
+        if (hit) {
+          next[entry.name] = { text: source, out: hit }
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [entries])
+
+  const pump = useCallback(async () => {
+    if (pumpingRef.current) return
+    pumpingRef.current = true
+    while (queueRef.current.length > 0) {
+      const job = queueRef.current.shift()
+      inflightRef.current.add(job.name)
+      let out = null
+      try {
+        out = await translate(job.text)
+      } catch {
+        out = null
+      }
+      if (aliveRef.current && out) {
+        setTrans(prev => ({ ...prev, [job.name]: { text: job.text, out } }))
+      } else {
+        // 失败多为限流：退回队尾，退避后再试，避免一条失败就永远英文。
+        const attempt = (job.attempts ?? 0) + 1
+        if (attempt < MAX_ATTEMPTS) {
+          queueRef.current.push({ ...job, attempts: attempt })
+          await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS[attempt - 1] ?? RETRY_DELAYS[RETRY_DELAYS.length - 1]))
+        }
+      }
+      inflightRef.current.delete(job.name)
+      // 间隔限速：免费端点连续高频请求会被拒
+      await new Promise(resolve => setTimeout(resolve, QUEUE_GAP_MS))
+    }
+    pumpingRef.current = false
+    if (aliveRef.current) setPending(0)
+  }, [])
+
+  const enqueue = useCallback(entry => {
+    const text = descOf(entry)
+    if (!text) return
+    if (queueRef.current.some(job => job.name === entry.name) || inflightRef.current.has(entry.name)) return
+    const hit = readCache(text)
+    if (hit) {
+      setTrans(prev => (prev[entry.name]?.text === text ? prev : { ...prev, [entry.name]: { text, out: hit } }))
+      return
+    }
+    queueRef.current.push({ name: entry.name, text })
+    setPending(queueRef.current.length)
+    void pump()
+  }, [pump])
+
+  // 首屏兜底：缓存预读之后仍未命中的前 12 条直接入队，不依赖滚动观察器。
+  useEffect(() => {
+    if (!active.data) return
+    const misses = filtered.slice(0, FIRST_SCREEN_COUNT).filter(entry => !translationFor(trans, entry))
+    for (const entry of misses) enqueue(entry)
+  }, [active.data, filtered.length])
+
   const openEntry = entries.find(entry => entry.name === openName) ?? null
 
   useEffect(() => {
@@ -509,7 +604,7 @@ function CatalogPage({ ctx }) {
       jsxs('div', { className: 'hermes-cat-head-top', children: [
         jsxs('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 0 }, children: [
           jsx('div', { className: 'hermes-cat-title', children: t('title') }),
-          jsx('div', { className: 'hermes-cat-sub', children: t('subtitle') })
+          jsx('div', { className: 'hermes-cat-sub', children: pending > 0 ? `${t('subtitle')} · ${t('translating')}` : t('subtitle') })
         ] }),
         jsxs('div', { className: 'hermes-cat-tabs', children: [
           jsx('button', {
@@ -566,11 +661,21 @@ function CatalogPage({ ctx }) {
           entry,
           kind: tab,
           t,
+          translated: translationFor(trans, entry),
+          onTranslate: enqueue,
+          rootRef: listRef,
           open: entry.name === openName,
           onOpen: () => setOpenName(entry.name)
         }))
       ] }),
-      openEntry && jsx(DetailPanel, { entry: openEntry, kind: tab, t, ctx })
+      openEntry && jsx(DetailPanel, {
+        entry: openEntry,
+        kind: tab,
+        t,
+        ctx,
+        translated: translationFor(trans, openEntry),
+        onTranslate: enqueue
+      })
     ] })
   ] })
 }
