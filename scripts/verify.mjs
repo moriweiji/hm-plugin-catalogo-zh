@@ -247,6 +247,7 @@ const checks = [
     .every(key => (src.match(new RegExp('^    ' + key + ':', 'gm')) || []).length === 2)],
   ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)],
   ['版本号用占位符（不写死）', /const PLUGIN_VERSION = '__PLUGIN_VERSION__'/.test(src)],
+  ['占位符只出现一次（不在正则里复用）', (src.match(/__PLUGIN_VERSION__/g) || []).length === 1],
   ['标题渲染拼接版本后缀', /\$\{versionSuffix\(\)\}/.test(src)]
 ]
 let bad = 0

@@ -37,9 +37,13 @@ const ID = 'catalogo-zh'
  */
 const PLUGIN_VERSION = '__PLUGIN_VERSION__'
 
-/** 标题旁的版本后缀；未注入（仍是占位符）时返回空串。 */
+/**
+ * 标题旁的版本后缀。
+ * 用「像不像版本号」判断，不去比较占位符字面量——install.sh 的 sed 会做全局替换，
+ * 连正则里的占位符也会被一起换掉，写成字面量比对会永远判成「已注入」，版本号永不显示。
+ */
 function versionSuffix() {
-  return /^__PLUGIN_VERSION__$/.test(PLUGIN_VERSION) ? '' : ` v${PLUGIN_VERSION}`
+  return /^\d+(\.\d+)+/.test(PLUGIN_VERSION) ? ` v${PLUGIN_VERSION}` : ''
 }
 const CATALOG_URL = 'https://hermes-agent.nousresearch.com/docs/api/plugins.json'
 
