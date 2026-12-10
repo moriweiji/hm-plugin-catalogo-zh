@@ -105,7 +105,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.4）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v1.5）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -197,6 +197,32 @@ function originOf(entry) {
   if (source === 'bundled') return 'builtin'
   if (source === 'git') return 'git'
   return 'user'
+}
+
+/** 版本号比较，用于同插件多记录时挑最新的一条。非数字段按 0 处理，够用即可。 */
+function compareVersion(a, b) {
+  const left = String(a ?? '').split('.').map(part => Number.parseInt(part, 10) || 0)
+  const right = String(b ?? '').split('.').map(part => Number.parseInt(part, 10) || 0)
+  const length = Math.max(left.length, right.length)
+  for (let index = 0; index < length; index += 1) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+/**
+ * 同一个插件可能被注册多次（实测 deepinfra / fal / openrouter / xai 各两条，版本不同）。
+ * 列表 key 用 name 会撞车，React 复用旧行导致筛选结果与屏幕内容对不上，所以先按 name 去重，
+ * 只留版本号最高的一条。
+ */
+function dedupeByName(rows) {
+  const best = new Map()
+  for (const row of rows) {
+    const current = best.get(row.name)
+    if (!current || compareVersion(row.version, current.version) > 0) best.set(row.name, row)
+  }
+  return [...best.values()]
 }
 
 function statusLabel(key) {
@@ -500,7 +526,14 @@ function CatalogPage({ ctx }) {
   const catalog = useCatalog()
   const installed = useInstalled()
   const active = tab === 'installed' ? installed : catalog
-  const entries = active.data ?? []
+  const rawEntries = active.data ?? []
+  // 已安装列表先按 name 去重：同一插件可能注册多次（实测 4 个重复），既撞 key 也不该显示两遍。
+  const entries = useMemo(
+    () => (tab === 'installed' ? dedupeByName(rawEntries) : rawEntries),
+    [rawEntries, tab]
+  )
+  // 徽章也按去重后的数量显示，避免「已安装 76」而列表只有 72 条对不上。
+  const installedCount = useMemo(() => dedupeByName(installed.data ?? []).length, [installed.data])
   const needle = search.trim().toLowerCase()
 
   const filtered = useMemo(() => {
@@ -634,7 +667,7 @@ function CatalogPage({ ctx }) {
               setFilter('')
               setOpenName(null)
             },
-            children: `${t('tabInstalled')} ${installed.data?.length ?? ''}`
+            children: `${t('tabInstalled')} ${installedCount || ''}`
           }),
           jsx('button', {
             className: 'hermes-cat-tab',
@@ -685,7 +718,8 @@ function CatalogPage({ ctx }) {
         ] }),
         active.isSuccess && filtered.length === 0 && jsx('div', { className: 'hermes-cat-empty', children: t('noResults') }),
         filtered.map(entry => jsx(PluginRow, {
-          key: entry.name,
+          // key 必须唯一：同名插件的不同来源/版本也会撞车，去重是兜底，这里再上一道保险。
+          key: `${entry.id ?? entry.name}:${entry.source ?? ''}:${entry.version ?? ''}`,
           entry,
           kind: tab,
           t,

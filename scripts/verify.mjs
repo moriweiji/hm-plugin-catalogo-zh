@@ -92,9 +92,49 @@ if (leaked.length > 0) {
 }
 console.log('标签归一：所有来源都不再显示 catalog: 前缀')
 
+// 去重：同一插件多条注册记录只留版本最高的一条，key 才唯一。
+const compareVersion = (a, b) => {
+  const left = String(a ?? '').split('.').map(part => Number.parseInt(part, 10) || 0)
+  const right = String(b ?? '').split('.').map(part => Number.parseInt(part, 10) || 0)
+  const length = Math.max(left.length, right.length)
+  for (let index = 0; index < length; index += 1) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+const dedupeByName = input => {
+  const best = new Map()
+  for (const row of input) {
+    const current = best.get(row.name)
+    if (!current || compareVersion(row.version, current.version) > 0) best.set(row.name, row)
+  }
+  return [...best.values()]
+}
+const deduped = dedupeByName(rows)
+const uniqueNames = new Set(rows.map(row => row.name)).size
+console.log(`去重前 ${rows.length} 条 / 唯一名字 ${uniqueNames} / 去重后 ${deduped.length} 条`)
+if (deduped.length !== uniqueNames) {
+  console.error('FAIL: 去重结果与唯一名字数不一致')
+  process.exit(1)
+}
+if (deduped.length === rows.length && rows.length !== uniqueNames) {
+  console.error('FAIL: 存在重复名字但去重没有减少条目')
+  process.exit(1)
+}
+const keySet = new Set(deduped.map(row => `${row.name}:${row.source ?? ''}:${row.version ?? ''}`))
+if (keySet.size !== deduped.length) {
+  console.error('FAIL: 去重后 key 仍有重复')
+  process.exit(1)
+}
+console.log('去重后 key 全部唯一')
+
 const src = readFileSync(SRC, 'utf8')
 const checks = [
   ['originOf 按三分类归类', /function originOf\(entry\)/.test(src)],
+  ['同名去重函数存在', /function dedupeByName\(rows\)/.test(src)],
+  ['列表 key 含来源与版本', /key: `\$\{entry\.id \?\? entry\.name\}:\$\{entry\.source \?\? ''\}:\$\{entry\.version \?\? ''\}`/.test(src)],
+  ['已安装列表先过 dedupeByName', /tab === 'installed' \? dedupeByName\(rawEntries\) : rawEntries/.test(src)],
   ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(''\)/.test(src)],
   ['来源参与过滤', /origin && originOf\(entry\) !== origin/.test(src)],
   ['catalog 标签归一表存在', /const CATALOG_SOURCES = \{ official: '市场·官方', community: '市场·社区' \}/.test(src)],
