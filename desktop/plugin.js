@@ -81,7 +81,7 @@ const LOCALES = {
     searchTerms: 'Terms',
     searchDegraded: 'Model unavailable — searched raw text',
     searchHint: 'Try token, memory, web…',
-    searchModelNote: 'Query terms expanded by the Hermes default model · raw-text search after {s}s',
+    searchModelNote: 'Terms expanded by the title-generation slot model · raw-text search after {s}s',
     category: 'Category',
     tier: 'Tier',
     status: 'Status',
@@ -97,7 +97,6 @@ const LOCALES = {
     showTranslation: 'Show translation',
     translatedTag: 'Chinese',
     pending: 'queue',
-    translating: 'translating…',
     noResults: 'No plugins match your search.',
     by: 'by',
     repository: 'Repository',
@@ -112,7 +111,7 @@ const LOCALES = {
   },
   zh: {
     title: '插件目录',
-    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.1）',
+    subtitle: '本机已安装插件与官方插件市场，滑到哪译到哪（v2.2）',
     tabInstalled: '已安装',
     tabMarket: '插件市场',
     searchPlaceholder: '搜索插件…',
@@ -123,7 +122,7 @@ const LOCALES = {
     searchTerms: '关键词',
     searchDegraded: '模型未响应，已按原文搜索',
     searchHint: '试试 token、记忆、网页…',
-    searchModelNote: '扩词由 Hermes 默认模型完成 · {s} 秒没响应就按原文搜索',
+    searchModelNote: '扩词用「标题生成」槽的模型 · {s} 秒没响应就按原文搜索',
     category: '分类',
     tier: '层级',
     status: '状态',
@@ -139,7 +138,6 @@ const LOCALES = {
     showTranslation: '显示译文',
     translatedTag: '中文',
     pending: '待翻',
-    translating: '翻译中…',
     noResults: '没有匹配的插件。',
     by: '作者',
     repository: '仓库',
@@ -249,10 +247,15 @@ function statusLabel(key) {
   return STATUS[key] ?? key
 }
 
-/** 模型扩词最多等这么久，超时就按原文搜：实测扩一个词要 2–6 秒，4 秒是「够快出结果」和「不让人干等」的折中。 */
-const SEARCH_MODEL_TIMEOUT_MS = 4000
+/**
+ * 模型扩词最多等这么久：实测单个词 2–6 秒，4 秒阈值会让两次点击里有一次白等（真机实测第一次必降级），
+ * 8 秒覆盖到慢的那一档，同时仍在「点了按钮马上有反应」的可接受范围内。
+ */
+const SEARCH_MODEL_TIMEOUT_MS = 8000
 /** 同一个搜索词 5 分钟内复用扩词结果，避免重复请求模型。 */
 const EXPAND_CACHE_MS = 5 * 60 * 1000
+/** 降级结果只留 30 秒：模型恢复了不该继续吃旧兜底，但连点两次不必再等一轮超时。 */
+const DEGRADED_CACHE_MS = 30 * 1000
 
 const EXPAND_INSTRUCTIONS = [
   '把用户的搜索词扩成中英文检索词，用于在本机插件列表里查找。',
@@ -294,21 +297,48 @@ function fallbackGroups(raw) {
     .map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
 }
 
-/** 搜索区那行说明：秒数从 SEARCH_MODEL_TIMEOUT_MS 算，改超时不用改文案。 */
+/**
+ * 搜索区那行说明：秒数读超时常量。
+ * 这里只写「标题生成槽」不写模型名——config.get 的 full 只返回 display/approvals/voice 等一小段
+ * （实测拿不到 auxiliary），插件又没有读文件权限，硬写模型名会在用户换模型后骗人。
+ */
 function modelNote(t) {
   return t('searchModelNote').replace('{s}', String(SEARCH_MODEL_TIMEOUT_MS / 1000))
+}
+
+/** 纯英文单词走整词比；中文和多词短语仍按「包含」比。 */
+const ASCII_WORD = /^[a-z0-9]+$/
+const hayCache = new WeakMap()
+
+/** 同一条目的检索文本与英文词表只算一次：每敲一下键、每切一次档都要重扫一遍列表。 */
+function hayOf(entry) {
+  const cached = hayCache.get(entry)
+  if (cached) return cached
+  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  const value = { text, words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean)) }
+  hayCache.set(entry, value)
+  return value
+}
+
+/**
+ * 一个词是否命中一条插件。
+ * 两三个字母的英文词必须整词比：按「包含」比时实测 os 命中 2732/2972 条、ai 2072 条、ui 1121 条，
+ * 整词只有 99 / 500 / 104 条——不整词比，搜「系统」「AI」等于没过滤。
+ * 6 个字母以上的词仍允许包含比，救 code→coding、plugin→plugins 这类变形。
+ */
+function termHit(hay, term) {
+  const text = String(term ?? '').trim().toLowerCase()
+  if (!text) return false
+  if (!ASCII_WORD.test(text)) return hay.text.includes(text)
+  if (hay.words.has(text) || hay.words.has(`${text}s`) || hay.words.has(`${text}es`)) return true
+  return text.length >= 6 && hay.text.includes(text)
 }
 
 /** 精确=每个用户词各命中一次（组间都要有）；模糊=任意一个词命中即可。 */
 function matchGroups(entry, groups, mode) {
   if (!groups.length) return true
-  const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
-  const hits = groups.map(group =>
-    group.terms.some(term => {
-      const text = String(term ?? '').trim().toLowerCase()
-      return text.length > 0 && hay.includes(text)
-    })
-  )
+  const hay = hayOf(entry)
+  const hits = groups.map(group => group.terms.some(term => termHit(hay, term)))
   return mode === 'exact' ? hits.every(Boolean) : hits.some(Boolean)
 }
 
@@ -335,10 +365,11 @@ async function expandGroups(raw) {
   return groups
 }
 
+/** 手打多词是 AND；每个词走同一套命中规则（短英文词整词比），否则打「os」会把整张表带出来。 */
 function matchText(entry, needle) {
   if (!needle) return true
-  const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
-  return needle.split(/\s+/).filter(Boolean).every(token => hay.includes(token))
+  const hay = hayOf(entry)
+  return needle.split(/\s+/).filter(Boolean).every(token => termHit(hay, token))
 }
 
 /** 描述统一取 trim 后的文本：入队与写缓存都用 trim，比较口径必须一致，否则尾部换行会让译文永远对不上。 */
@@ -669,18 +700,22 @@ function CatalogPage({ ctx }) {
     }
     setSearching(true)
     const cached = expandCacheRef.current.get(raw)
-    if (cached && Date.now() - cached.at < EXPAND_CACHE_MS) {
-      setActiveSearch({ raw, groups: cached.groups, degraded: false })
+    // 降级结果用更短的保鲜期：连点不必重复等超时，但模型恢复后要尽快吃到真词。
+    const ttl = cached?.degraded ? DEGRADED_CACHE_MS : EXPAND_CACHE_MS
+    if (cached && Date.now() - cached.at < ttl) {
+      setActiveSearch({ raw, groups: cached.groups, degraded: cached.degraded })
       setSearching(false)
       return
     }
     try {
       const groups = await expandGroups(raw)
-      expandCacheRef.current.set(raw, { groups, at: Date.now() })
+      expandCacheRef.current.set(raw, { groups, at: Date.now(), degraded: false })
       setActiveSearch({ raw, groups, degraded: false })
     } catch (error) {
-      // 模型不可用也要能搜：退回原文 + 本地高频词表，并在结果行说明。
-      setActiveSearch({ raw, groups: fallbackGroups(raw), degraded: true })
+      // 模型不可用也要能搜：退回原文 + 本地高频词表，并在结果行说明改了哪些词。
+      const groups = fallbackGroups(raw)
+      expandCacheRef.current.set(raw, { groups, at: Date.now(), degraded: true })
+      setActiveSearch({ raw, groups, degraded: true })
     } finally {
       setSearching(false)
     }
@@ -884,7 +919,7 @@ function CatalogPage({ ctx }) {
       // 常驻一行说明：没搜时讲清楚谁来扩词、超时怎么办；搜完把关键词接在同一行。
       jsxs('div', { className: 'hermes-cat-searchnote', children: [
         jsx('span', { children: activeGroups && activeSearch.degraded ? t('searchDegraded') : modelNote(t) }),
-        activeGroups && !activeSearch.degraded && jsx('span', { className: 'hermes-cat-terms', children: `· ${t('searchTerms')} · ${[...new Set(activeGroups.flatMap(group => group.terms))].join(' / ')}` })
+        activeGroups && jsx('span', { className: 'hermes-cat-terms', children: `· ${t('searchTerms')} · ${[...new Set(activeGroups.flatMap(group => group.terms))].join(' / ')}` })
       ] }),
     ] }),
     jsxs('div', { className: 'hermes-cat-body', children: [

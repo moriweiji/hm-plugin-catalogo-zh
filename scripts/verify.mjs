@@ -132,15 +132,38 @@ console.log('去重后 key 全部唯一')
 // 智能搜索：扩词分组匹配（模糊=任一；精确=每组各命中一次）
 const FALLBACK_TERMS = { 记忆: ['memory', 'recall', 'hindsight', 'memo'], 搜索: ['search', 'query', 'find'] }
 const fallbackGroups = raw => raw.split(/\s+/).filter(Boolean).map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
+// 与 plugin.js 同一套规则：纯英文单词整词比（含复数），中文/多词按包含比，6 字母以上允许包含比。
+const ASCII_WORD = /^[a-z0-9]+$/
+const hayOf = entry => {
+  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  return { text, words: new Set(text.split(/[^a-z0-9]+/).filter(Boolean)) }
+}
+const termHit = (hay, term) => {
+  const text = String(term ?? '').trim().toLowerCase()
+  if (!text) return false
+  if (!ASCII_WORD.test(text)) return hay.text.includes(text)
+  if (hay.words.has(text) || hay.words.has(`${text}s`) || hay.words.has(`${text}es`)) return true
+  return text.length >= 6 && hay.text.includes(text)
+}
 const matchGroups = (entry, groups, mode) => {
   if (!groups.length) return true
-  const hay = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
-  const hits = groups.map(group => group.terms.some(term => {
-    const text = String(term ?? '').trim().toLowerCase()
-    return text.length > 0 && hay.includes(text)
-  }))
+  const hay = hayOf(entry)
+  const hits = groups.map(group => group.terms.some(term => termHit(hay, term)))
   return mode === 'exact' ? hits.every(Boolean) : hits.some(Boolean)
 }
+
+// 短词行为单测：os/ui/ai 这类两三个字母的词必须整词命中，否则整张表都会被带出来。
+const unit = 'host the most useful build guide with a desktop ui and ai agents on macOS'
+const unitHay = hayOf({ description: unit })
+for (const [term, expect] of [['os', false], ['hos', false], ['uild', false], ['ui', true], ['ai', true], ['agent', true], ['agents', true], ['desktop', true], ['macos', true]]) {
+  const got = termHit(unitHay, term)
+  if (got !== expect) {
+    console.error(`FAIL: 短词单测 term=${term} 期望 ${expect} 实际 ${got}`)
+    process.exit(1)
+  }
+}
+console.log('短词单测：os/hos/uild 这类词中片段不命中；ui/ai/agent(s)/desktop/macos 整词命中')
+
 const oneTerm = fallbackGroups('记忆')
 const twoTerms = fallbackGroups('记忆 搜索')
 const fuzzyHits = rows.filter(row => matchGroups(row, oneTerm, 'fuzzy'))
@@ -170,10 +193,16 @@ const checks = [
   ['精确/模糊两种匹配', /mode === 'exact' \? hits\.every\(Boolean\) : hits\.some\(Boolean\)/.test(src)],
   ['模型失败有本地降级', /fallbackGroups\(raw\)/.test(src)],
   ['结果行显示扩出的词', /activeGroups\.flatMap\(group => group\.terms\)/.test(src)],
-  ['搜索区有常驻模型说明', /function modelNote\(t\)/.test(src) && /modelNote\(t\) \}\)/.test(src)],
-  ['说明里的秒数读超时常量', /t\('searchModelNote'\)\.replace\('\{s\}', String\(SEARCH_MODEL_TIMEOUT_MS \/ 1000\)\)/.test(src)],
-  ['模型说明中英文案都有', /扩词由 Hermes 默认模型完成/.test(src) && /expanded by the Hermes default model/.test(src)],
+  ['搜索区有常驻模型说明', /function modelNote\(t\)/.test(src) && /modelNote\(t\) \}/.test(src)],
+  ['说明里的秒数读超时常量', /replace\('\{s\}', String\(SEARCH_MODEL_TIMEOUT_MS \/ 1000\)\)/.test(src)],
+  ['说明不硬写模型名（插件读不到 auxiliary）', !/deepseek-v4\.1-flash/.test(src) && !/expandModelFallback/.test(src)],
+  ['模型说明中英文案都有', /扩词用「标题生成」槽的模型/.test(src) && /title-generation slot model/.test(src)],
   ['说明行常驻渲染，不再等 activeGroups', !/activeGroups && jsxs\('div', \{ className: 'hermes-cat-searchnote'/.test(src)],
+  ['扩词超时 8 秒', /const SEARCH_MODEL_TIMEOUT_MS = 8000/.test(src)],
+  ['降级结果单独缓存 30 秒', /const DEGRADED_CACHE_MS = 30 \* 1000/.test(src) && /cached\?\.degraded \? DEGRADED_CACHE_MS/.test(src)],
+  ['手打与扩词共用整词规则', /function termHit\(hay, term\)/.test(src) && /every\(token => termHit\(hay, token\)\)/.test(src) && /terms\.some\(term => termHit\(hay, term\)\)/.test(src)],
+  ['降级时也显示关键词', !/activeGroups && !activeSearch\.degraded && jsx\('span', \{ className: 'hermes-cat-terms'/.test(src)],
+  ['i18n 不再有重复 translating 键', (src.match(/^    translating:/gm) || []).length === 2],
   ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(''\)/.test(src)],
   ['来源参与过滤', /origin && originOf\(entry\) !== origin/.test(src)],
   ['catalog 标签归一表存在', /const CATALOG_SOURCES = \{ official: '市场·官方', community: '市场·社区' \}/.test(src)],
