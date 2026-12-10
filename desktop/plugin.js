@@ -158,6 +158,8 @@ const LOCALES = {
     openLabel: 'Open plugin catalog',
     searchLabel: 'Search plugin catalog…',
     installedHint: 'Read-only view. Toggle plugins in Settings → Plugins.',
+    installedTag: 'Installed',
+    manageInSettings: 'Manage in Settings',
     tabFavorites: 'Favorites',
     onlyFavorites: 'Favorites only',
     addFavorite: 'Add to favorites',
@@ -207,6 +209,8 @@ const LOCALES = {
     openLabel: '打开插件目录',
     searchLabel: '搜索插件目录…',
     installedHint: '此页只读；启用/停用请到 设置 → 插件。',
+    installedTag: '已安装',
+    manageInSettings: '去设置里管理',
     tabFavorites: '收藏夹',
     onlyFavorites: '只看收藏',
     addFavorite: '加入收藏',
@@ -644,7 +648,7 @@ function useInstalled() {
 /* ---------- 组件 ---------- */
 
 // memo：父级每翻完一条就重渲染，未变化的行必须跳过，否则滚动时全列表重画会抖。
-const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef, favAt, onToggleFav }) {
+const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, translated, onTranslate, rootRef, favAt, onToggleFav, installed }) {
   const [showOriginal, setShowOriginal] = useState(false)
   const rowRef = useRef(null)
   const text = descOf(entry)
@@ -686,6 +690,8 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
         jsxs('div', { className: 'hermes-cat-badges', children: [
           kind === 'market' && entry.category && jsx(Badge, { variant: 'muted', children: categoryLabel(entry.category, t) }),
           kind === 'market' && entry.tier && jsx(Badge, { variant: entry.tier === 'official' ? 'default' : 'muted', children: tierLabel(entry.tier) }),
+          // 市场里也会出现本机已装的插件（实测 19 个），打个标免得用户以为还没装。
+          kind === 'market' && installed && jsx(Badge, { variant: 'default', children: t('installedTag') }),
           kind === 'installed' && jsx(Badge, { variant: entry.status === 'enabled' ? 'default' : 'muted', children: statusLabel(entry.status) }),
           kind === 'installed' && entry.source && jsx(Badge, { variant: 'muted', children: sourceLabel(entry.source) })
         ] }),
@@ -740,7 +746,7 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
   })
 })
 
-function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onToggleFav }) {
+function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onToggleFav, installed }) {
   const [showOriginal, setShowOriginal] = useState(false)
   const text = entry.description ?? ''
   const stars = kind === 'installed' ? '' : starText(entry.stars)
@@ -759,6 +765,16 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
       kind === 'market'
         ? `${t('by')} ${entry.maintainer ?? '—'} · ${tierLabel(entry.tier)} · ${categoryLabel(entry.category, t)}${stars ? ` · ★ ${stars}` : ''}`
         : `${statusLabel(entry.status)} · ${sourceLabel(entry.source)}${entry.version ? ` · ${t('version')} ${entry.version}` : ''}`
+    ] }),
+    // 已安装的市场条目：先说清状态，再给一条去设置里管理的路——这页本身是只读的。
+    kind === 'market' && installed && jsxs('div', { className: 'hermes-cat-actions', children: [
+      jsx(Badge, { variant: 'default', children: t('installedTag') }),
+      jsx(Button, {
+        variant: 'outline',
+        size: 'sm',
+        onClick: () => host.navigate('/settings'),
+        children: t('manageInSettings')
+      })
     ] }),
     jsxs('div', { className: 'hermes-cat-actions', children: [
       translated
@@ -923,6 +939,11 @@ function CatalogPage({ ctx }) {
   )
   // 徽章也按去重后的数量显示，避免「已安装 76」而列表只有 72 条对不上。
   const installedCount = useMemo(() => dedupeByName(installed.data ?? []).length, [installed.data])
+  // 市场里标「已安装」用：本机名单收成 Set，每行只做一次 O(1) 判断，不拖慢滚动。
+  const installedNames = useMemo(
+    () => new Set(dedupeByName(installed.data ?? []).map(entry => entry.name)),
+    [installed.data]
+  )
   const needle = search.trim().toLowerCase()
 
   // 点过搜索按钮且关键词没变时，按扩词分组匹配；否则退回输入即过滤的字面匹配。
@@ -1279,7 +1300,8 @@ function CatalogPage({ ctx }) {
           open: entry.name === openName,
           onOpen: () => setOpenName(entry.name),
           favAt: favs[entry.name] ?? 0,
-          onToggleFav: toggleFav
+          onToggleFav: toggleFav,
+          installed: tab !== 'installed' && installedNames.has(entry.name)
         })
       }),
       openEntry && jsx('div', {
@@ -1298,7 +1320,8 @@ function CatalogPage({ ctx }) {
         translated: translationFor(trans, openEntry),
         onTranslate: enqueue,
         favAt: favs[openEntry.name] ?? 0,
-        onToggleFav: toggleFav
+        onToggleFav: toggleFav,
+        installed: tab !== 'installed' && installedNames.has(openEntry.name)
       })
     ] })
   ] })

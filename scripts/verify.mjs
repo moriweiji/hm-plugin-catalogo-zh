@@ -258,7 +258,10 @@ const checks = [
   ['分栏可拖动（col-resize）', /cursor:col-resize/.test(src)],
   ['两栏都有最小宽度', /const LIST_MIN_W = 360/.test(src) && /const DETAIL_MIN_W = 300/.test(src)],
   ['分隔条双击复位', /onSplitDouble/.test(src) && /onDoubleClick: onSplitDouble/.test(src)],
-  ['分栏宽度存本机', /split:v1/.test(src) && /localStorage\.setItem\(SPLIT_KEY/.test(src)]
+  ['分栏宽度存本机', /split:v1/.test(src) && /localStorage\.setItem\(SPLIT_KEY/.test(src)],
+  ['市场标出本机已安装', /const installedNames = useMemo/.test(src) && /installedNames\.has\(entry\.name\)/.test(src)],
+  ['已安装徽章有文案', /installedTag: '已安装'/.test(src) && /installedTag: 'Installed'/.test(src)],
+  ['详情给设置入口', /manageInSettings/.test(src) && /host\.navigate\('\/settings'\)/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {
