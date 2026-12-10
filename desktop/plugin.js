@@ -65,6 +65,16 @@ const RETRY_DELAYS = [4000, 12000]
 const FIRST_SCREEN_COUNT = 6
 /** 视口预热 600px：约一屏，快滚时译文已就位，避免滚到眼前才变高。 */
 const VIEWPORT_MARGIN = '600px'
+
+/**
+ * 窗口化列表的行高：实测 156px（AX 树里相邻两行 name 的 y 差）。
+ * 描述区是 -webkit-line-clamp:3 + min-height:51px、操作区 min-height:26px，都是固定值，
+ * 所以整行高度不随内容变化。改 CSS 这几项必须同步改这里。
+ * 运行时会用真实渲染的第一行高度校准一次，常量只是首帧初值。
+ */
+const ROW_H = 156
+/** 上下各多渲染 8 行：React 提交比滚动事件晚一帧，缓冲用来吸收快速拖动时的这段延迟。 */
+const OVERSCAN = 8
 /** 收藏夹存储 key：只存本机（localStorage），键=插件名，值=收藏时间戳(ms)。改结构时升 v1。 */
 const FAV_KEY = `${ID}:fav:v1`
 
@@ -776,6 +786,70 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
   ] })
 }
 
+/**
+ * 窗口化列表：只渲染视口内的行，屏外部分用上下两块空白撑住滚动条。
+ * 市场页 2973 条全量渲染约 5.3 万个 DOM 节点，滚动必卡；窗口化后只留约 15 行、约 270 个节点。
+ * 前提是行高固定（见 ROW_H），所以窗口起点是纯算术，不需要逐行测量。
+ */
+function VirtualList({ entries, renderRow, listRef, resetKey, placeholder }) {
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewH, setViewH] = useState(800)
+  const [rowH, setRowH] = useState(ROW_H)
+  const rafRef = useRef(0)
+
+  // 切 tab / 换搜索词时回顶：父级把容器 scrollTop 置 0，这里同步窗口状态，否则会停在中段。
+  useEffect(() => {
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [resetKey, listRef])
+
+  // 可视高度随窗口缩放变化，用它决定渲染几行。
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return undefined
+    const sync = () => setViewH(el.clientHeight || 800)
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [listRef])
+
+  // 行高常量校准：CSS 里描述区/操作区高度改动后常量会过期，用真实渲染的第一行修正一次。
+  useEffect(() => {
+    const h = listRef.current?.querySelector('.hermes-cat-row')?.getBoundingClientRect().height
+    if (h && Math.abs(h - rowH) > 1) setRowH(h)
+  }, [rowH, listRef])
+
+  // 滚动只更新窗口起点，一帧合并一次，别让每个像素都触发 React 更新。
+  const onScroll = useCallback(event => {
+    if (rafRef.current) return
+    const top = event.currentTarget.scrollTop
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0
+      setScrollTop(top)
+    })
+  }, [])
+
+  if (placeholder) {
+    return jsx('div', { ref: listRef, className: 'hermes-cat-list', children: placeholder })
+  }
+
+  const total = entries.length
+  const start = Math.max(0, Math.floor(scrollTop / rowH) - OVERSCAN)
+  const end = Math.min(total, start + Math.ceil(viewH / rowH) + OVERSCAN * 2)
+
+  return jsxs('div', {
+    ref: listRef,
+    className: 'hermes-cat-list',
+    onScroll,
+    children: [
+      start > 0 && jsx('div', { key: 'spacer-top', style: { height: start * rowH } }),
+      ...entries.slice(start, end).map(renderRow),
+      end < total && jsx('div', { key: 'spacer-bottom', style: { height: (total - end) * rowH } })
+    ]
+  })
+}
+
 function CatalogPage({ ctx }) {
   const t = usePluginI18n(ID)
   const [tab, setTab] = useState('installed')
@@ -1093,17 +1167,22 @@ function CatalogPage({ ctx }) {
       ] }),
     ] }),
     jsxs('div', { className: 'hermes-cat-body', children: [
-      jsxs('div', { ref: listRef, className: 'hermes-cat-list', children: [
-        active.isLoading && jsx('div', { className: 'hermes-cat-empty', children: t('loading') }),
-        active.isError && jsxs('div', { className: 'hermes-cat-empty', children: [
-          jsx('span', { children: t('error') }),
-          jsx(Button, { variant: 'outline', size: 'sm', onClick: () => void active.refetch(), children: t('retry') })
-        ] }),
-        active.isSuccess && filtered.length === 0 && jsx('div', {
-          className: 'hermes-cat-empty',
-          children: tab === 'favorites' && !needle ? t('noFavorites') : t('noResults')
-        }),
-        filtered.map(entry => jsx(PluginRow, {
+      jsx(VirtualList, {
+        listRef,
+        // tab / 搜索 / 筛选变化都要回顶，顺便让窗口起点归零。
+        resetKey: `${tab}|${search}|${filter}|${origin}|${mode}`,
+        placeholder: active.isLoading
+          ? jsx('div', { className: 'hermes-cat-empty', children: t('loading') })
+          : active.isError
+            ? jsxs('div', { className: 'hermes-cat-empty', children: [
+                jsx('span', { children: t('error') }),
+                jsx(Button, { variant: 'outline', size: 'sm', onClick: () => void active.refetch(), children: t('retry') })
+              ] })
+            : (active.isSuccess && filtered.length === 0)
+              ? jsx('div', { className: 'hermes-cat-empty', children: tab === 'favorites' && !needle ? t('noFavorites') : t('noResults') })
+              : null,
+        entries: filtered,
+        renderRow: entry => jsx(PluginRow, {
           // key 必须唯一：同名插件的不同来源/版本也会撞车，去重是兜底，这里再上一道保险。
           key: `${entry.id ?? entry.name}:${entry.source ?? ''}:${entry.version ?? ''}`,
           entry,
@@ -1117,8 +1196,8 @@ function CatalogPage({ ctx }) {
           onOpen: () => setOpenName(entry.name),
           favAt: favs[entry.name] ?? 0,
           onToggleFav: toggleFav
-        }))
-      ] }),
+        })
+      }),
       openEntry && jsx(DetailPanel, {
         entry: openEntry,
         kind: tab === 'installed' ? 'installed' : 'market',

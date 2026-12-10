@@ -248,7 +248,13 @@ const checks = [
   ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)],
   ['版本号用占位符（不写死）', /const PLUGIN_VERSION = '__PLUGIN_VERSION__'/.test(src)],
   ['占位符只出现一次（不在正则里复用）', (src.match(/__PLUGIN_VERSION__/g) || []).length === 1],
-  ['标题渲染拼接版本后缀', /\$\{versionSuffix\(\)\}/.test(src)]
+  ['标题渲染拼接版本后缀', /\$\{versionSuffix\(\)\}/.test(src)],
+  ['列表走窗口化组件', /function VirtualList\(/.test(src)],
+  ['窗口化只渲染视口片段', /entries\.slice\(start, end\)\.map\(renderRow\)/.test(src)],
+  ['不再全量 map 渲染', !/filtered\.map\(entry => jsx\(PluginRow/.test(src)],
+  ['行高与缓冲是常量且有注释', /const ROW_H = 156/.test(src) && /const OVERSCAN = 8/.test(src)],
+  ['滚动用 rAF 节流', /requestAnimationFrame\(\(\) => \{/.test(src)],
+  ['行高有真实校准', /getBoundingClientRect\(\)\.height/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {
