@@ -280,7 +280,9 @@ const checks = [
   ['安装前先确认再动手', /phase: 'confirm'/.test(src) && /installConfirmYes/.test(src)],
   ['安装结果可见（成功/失败/重试）', /installedDone/.test(src) && /installFailed/.test(src) && /phase: 'failed'/.test(src)],
   ['装完刷新已安装列表', /onInstalled/.test(src) && /installed\.refetch\(\)/.test(src)],
-  ['安装超时对齐 Hermes 自家上限', /INSTALL_TIMEOUT_MS = 120000/.test(src)]
+  ['安装超时对齐 Hermes 自家上限', /INSTALL_TIMEOUT_MS = 120000/.test(src)],
+  // jsx-runtime 的第三个参数是 key，不是 children；写了就是渲染出空节点、按钮凭空消失。
+  ['jsx/jsxs 只用 props.children，不碰第三参', !/jsxs?\('[a-z]+', \{ className: [^}]*\}, \[/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {

@@ -977,14 +977,16 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
         children: `${t('docs')} ↗`
       })
     ] }),
-    kind === 'market' && !installed && jsxs('div', { className: 'hermes-cat-install' }, [
+    // 这一块整体写在 props.children 里：jsxs 的第三个参数是 key，不是 children。
+    // 早先把数组塞进第三参，children 为空，按钮一个都不渲染——症状就是「按钮消失了」。
+    kind === 'market' && !installed && jsxs('div', { className: 'hermes-cat-install', children: [
       install.phase === 'idle' && jsx(Button, {
         variant: 'default',
         size: 'sm',
         onClick: () => setInstall({ phase: 'confirm', message: '' }),
         children: t('install')
       }),
-      install.phase === 'confirm' && jsxs('div', { className: 'hermes-cat-install-row' }, [
+      install.phase === 'confirm' && jsxs('div', { className: 'hermes-cat-install-row', children: [
         jsx('span', { className: 'hermes-cat-hint', children: `${t('installConfirm')}「${entry.name}」` }),
         jsx(Button, {
           variant: 'default',
@@ -998,10 +1000,10 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
           onClick: () => setInstall({ phase: 'idle', message: '' }),
           children: t('installCancel')
         })
-      ]),
+      ] }),
       install.phase === 'working' && jsx('span', { className: 'hermes-cat-hint', children: `${t('installing')}「${entry.name}」` }),
       install.phase === 'done' && jsx('span', { className: 'hermes-cat-ok', children: t('installedDone') }),
-      install.phase === 'failed' && jsxs('div', { className: 'hermes-cat-install-row' }, [
+      install.phase === 'failed' && jsxs('div', { className: 'hermes-cat-install-row', children: [
         jsx('span', { className: 'hermes-cat-bad', children: install.message ? `${t('installFailed')}：${install.message}` : t('installFailed') }),
         jsx(Button, {
           variant: 'ghost',
@@ -1009,8 +1011,8 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
           onClick: () => void doInstall(),
           children: t('installRetry')
         })
-      ])
-    ])
+      ] })
+    ] })
   ] })
 }
 
