@@ -267,7 +267,9 @@ const checks = [
   ['三处都有复制：名/作者/版本', /copy-name/.test(src) && /copy-author/.test(src) && /copy-version/.test(src)],
   ['现场快照有独立键', /snapshot:v1/.test(src) && /function readSnapshot/.test(src)],
   ['恢复时跳过首次回顶', /skipFirstResetRef/.test(src) && /firstResetRef/.test(src)],
-  ['恢复搜索不重跑扩词', /刻意不恢复 activeSearch/.test(src)],
+  ['搜索结果也存档（词表进快照）', /useState\(sanitizeActiveSearch\(restored\?\.activeSearch\)\)/.test(src)],
+  ['词表坏值退回字面匹配', /function sanitizeActiveSearch/.test(src) && /if \(!groups\.length\) return null/.test(src)],
+  ['快照里带搜索词表', /onlyFav, activeSearch \}/.test(src)],
   ['滚动位置等数据齐再放', /scrollRestoredRef/.test(src) && /el\.scrollHeight < target/.test(src)]
 ]
 let bad = 0

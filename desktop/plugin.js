@@ -117,6 +117,26 @@ function readSnapshot() {
   }
 }
 
+/**
+ * 快照里的搜索词表要过一遍筛：坏值直接丢掉，宁可退回字面匹配，也不能让筛选函数在渲染时崩。
+ * 上限跟扩词解析那边对齐（每组 6 词、最多 8 组）——值是本插件自己写的，但本机存储可能被手改过。
+ */
+function sanitizeActiveSearch(value) {
+  if (!value || typeof value !== 'object') return null
+  const raw = typeof value.raw === 'string' ? value.raw.trim() : ''
+  if (!raw || !Array.isArray(value.groups)) return null
+  const groups = value.groups
+    .filter(group => group && Array.isArray(group.terms))
+    .map(group => ({
+      q: typeof group.q === 'string' ? group.q : '',
+      terms: [...new Set(group.terms.map(term => String(term ?? '').trim()).filter(Boolean))].slice(0, 6)
+    }))
+    .filter(group => group.terms.length)
+    .slice(0, 8)
+  if (!groups.length) return null
+  return { raw, groups, degraded: value.degraded === true }
+}
+
 const CATEGORIES = {
   tools: '工具',
   desktop: '桌面',
@@ -986,7 +1006,6 @@ function VirtualList({ entries, renderRow, listRef, resetKey, placeholder, onScr
 function CatalogPage({ ctx }) {
   const t = usePluginI18n(ID)
   // 宿主切到别的页会把这整棵树卸掉，useState 全归零。所以开机先读快照：回来还是走之前那一屏。
-  // 刻意不恢复 activeSearch：那个词是「点过搜索」的结果，恢复它会白调一次扩词模型。
   const restored = useRef(readSnapshot()).current
   const [tab, setTab] = useState(restored?.tab ?? 'installed')
   const [search, setSearch] = useState(restored?.search ?? '')
@@ -995,7 +1014,8 @@ function CatalogPage({ ctx }) {
   const [origin, setOrigin] = useState(restored?.origin ?? '')
   // 智能搜索：模糊/精确两档，默认模糊（日常多是按类型找插件）。
   const [mode, setMode] = useState(restored?.mode ?? 'fuzzy')
-  const [activeSearch, setActiveSearch] = useState(null)
+  // 点过搜索按钮得到的那批词也一起存：词表本来就在内存里，存下来零成本，回来不用再调一次模型。
+  const [activeSearch, setActiveSearch] = useState(sanitizeActiveSearch(restored?.activeSearch))
   const [searching, setSearching] = useState(false)
   const expandCacheRef = useRef(new Map())
   const [openName, setOpenName] = useState(restored?.openName ?? null)
@@ -1240,7 +1260,7 @@ function CatalogPage({ ctx }) {
   /* ---------- 现场快照：切走再回来还是这一屏 ---------- */
   // 状态用 ref 兜一份；滚动只更新 ref 不触发渲染，写盘时统一从 ref 取。
   const snapStateRef = useRef({})
-  snapStateRef.current = { tab, search, filter, origin, mode, openName, onlyFav }
+  snapStateRef.current = { tab, search, filter, origin, mode, openName, onlyFav, activeSearch }
   const scrollTopRef = useRef(restored?.scrollTop ?? 0)
   const snapTimerRef = useRef(0)
 
@@ -1257,7 +1277,7 @@ function CatalogPage({ ctx }) {
   useEffect(() => {
     const timer = setTimeout(writeSnapshot, 250)
     return () => clearTimeout(timer)
-  }, [tab, search, filter, origin, mode, openName, onlyFav, writeSnapshot])
+  }, [tab, search, filter, origin, mode, openName, onlyFav, activeSearch, writeSnapshot])
 
   // 只滚不改任何状态时，位置也得带出去，否则下次回来还是老高度。
   const onScrollTop = useCallback(top => {
