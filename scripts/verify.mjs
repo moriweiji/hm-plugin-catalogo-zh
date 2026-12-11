@@ -201,6 +201,7 @@ if (!fuzzyHits.some(row => /memory|recall|hindsight/i.test(row.description ?? ro
 }
 
 const src = readFileSync(SRC, 'utf8')
+const installSrc = readFileSync('install.sh', 'utf8')
 const checks = [
   ['originOf 按三分类归类', /function originOf\(entry\)/.test(src)],
   ['同名去重函数存在', /function dedupeByName\(rows\)/.test(src)],
@@ -270,7 +271,11 @@ const checks = [
   ['搜索结果也存档（词表进快照）', /useState\(sanitizeActiveSearch\(restored\?\.activeSearch\)\)/.test(src)],
   ['词表坏值退回字面匹配', /function sanitizeActiveSearch/.test(src) && /if \(!groups\.length\) return null/.test(src)],
   ['快照里带搜索词表', /onlyFav, activeSearch \}/.test(src)],
-  ['滚动位置等数据齐再放', /scrollRestoredRef/.test(src) && /el\.scrollHeight < target/.test(src)]
+  ['滚动位置等数据齐再放', /scrollRestoredRef/.test(src) && /el\.scrollHeight < target/.test(src)],
+  ['install.sh 先写临时文件再 mv', /TMP="\$DEST\/\.plugin\.js\.tmp\.\$\$"/.test(installSrc) && /mv -f "\$TMP" "\$TARGET"/.test(installSrc)],
+  ['install.sh 落盘前自检产物', /grep -q "__PLUGIN_VERSION__" "\$TMP"/.test(installSrc) && /node --input-type=module --check < "\$TMP"/.test(installSrc) && /-s "\$TMP"/.test(installSrc)],
+  ['install.sh 覆盖前备份旧副本', /cp -f "\$TARGET" "\$BACKUP"/.test(installSrc)],
+  ['install.sh 拦版本号里的 sed 分隔符', /--input-type/.test(installSrc) && /\*\/\*/.test(installSrc) && /版本号不能含/.test(installSrc)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {
