@@ -207,7 +207,7 @@ const checks = [
   ['列表 key 含来源与版本', /key: `\$\{entry\.id \?\? entry\.name\}:\$\{entry\.source \?\? ''\}:\$\{entry\.version \?\? ''\}`/.test(src)],
   ['已安装列表先过 dedupeByName', /if \(tab === 'installed'\) return dedupeByName\(rawEntries\)/.test(src)],
   ['扩词调 llm.oneshot', /host\.request\(\s*'llm\.oneshot'/.test(src)],
-  ['滑块默认模糊', /useState\('fuzzy'\)/.test(src)],
+  ['滑块默认模糊', /\?\? 'fuzzy'\)/.test(src)],
   ['精确/模糊两种匹配', /mode === 'exact' \? hits\.every\(Boolean\) : hits\.some\(Boolean\)/.test(src)],
   ['模型失败有本地降级', /fallbackGroups\(raw\)/.test(src)],
   ['结果行显示扩出的词', /activeGroups\.flatMap\(group => group\.terms\)/.test(src)],
@@ -221,7 +221,7 @@ const checks = [
   ['手打与扩词共用整词规则', /function termHit\(hay, term\)/.test(src) && /every\(token => termHit\(hay, token\)\)/.test(src) && /terms\.some\(term => termHit\(hay, term\)\)/.test(src)],
   ['降级时也显示关键词', !/activeGroups && !activeSearch\.degraded && jsx\('span', \{ className: 'hermes-cat-terms'/.test(src)],
   ['i18n 不再有重复 translating 键', (src.match(/^    translating:/gm) || []).length === 2],
-  ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(''\)/.test(src)],
+  ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(restored\?\.origin \?\? ''\)/.test(src)],
   ['来源参与过滤', /origin && originOf\(entry\) !== origin/.test(src)],
   ['catalog 标签归一表存在', /const CATALOG_SOURCES = \{ official: '市场·官方', community: '市场·社区' \}/.test(src)],
   ['来源下拉已渲染', /value: 'builtin', children: SOURCES\.bundled/.test(src)],
@@ -264,7 +264,11 @@ const checks = [
   ['详情给设置入口', /manageInSettings/.test(src) && /host\.navigate\('\/settings'\)/.test(src)],
   ['一键复制用剪贴板', /const CopyButton = memo/.test(src) && /navigator\.clipboard\.writeText\(text\)/.test(src)],
   ['复制成功有反馈', /state === 'done' \? t\('copied'\)/.test(src) && /setTimeout\(\(\) => setState\('idle'\), 1200\)/.test(src)],
-  ['三处都有复制：名/作者/版本', /copy-name/.test(src) && /copy-author/.test(src) && /copy-version/.test(src)]
+  ['三处都有复制：名/作者/版本', /copy-name/.test(src) && /copy-author/.test(src) && /copy-version/.test(src)],
+  ['现场快照有独立键', /snapshot:v1/.test(src) && /function readSnapshot/.test(src)],
+  ['恢复时跳过首次回顶', /skipFirstResetRef/.test(src) && /firstResetRef/.test(src)],
+  ['恢复搜索不重跑扩词', /刻意不恢复 activeSearch/.test(src)],
+  ['滚动位置等数据齐再放', /scrollRestoredRef/.test(src) && /el\.scrollHeight < target/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {

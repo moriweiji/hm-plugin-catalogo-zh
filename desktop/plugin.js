@@ -99,6 +99,24 @@ function readSplit() {
   }
 }
 
+/**
+ * 离开页面时的现场快照。宿主切到别的页会把这整棵树卸掉，useState 全部归零，
+ * 所以「你看到哪」只能自己存。结构变了升 v1，旧值自动作废。
+ */
+const SNAP_KEY = `${ID}:snapshot:v1`
+
+/** 读回上次离开时的现场；没存过或读坏了返回 null，让各状态回落到默认值。 */
+function readSnapshot() {
+  try {
+    const raw = localStorage.getItem(SNAP_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 const CATEGORIES = {
   tools: '工具',
   desktop: '桌面',
@@ -899,14 +917,20 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
  * 市场页 2973 条全量渲染约 5.3 万个 DOM 节点，滚动必卡；窗口化后只留约 15 行、约 270 个节点。
  * 前提是行高固定（见 ROW_H），所以窗口起点是纯算术，不需要逐行测量。
  */
-function VirtualList({ entries, renderRow, listRef, resetKey, placeholder }) {
+function VirtualList({ entries, renderRow, listRef, resetKey, placeholder, onScrollTop }) {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(800)
   const [rowH, setRowH] = useState(ROW_H)
   const rafRef = useRef(0)
 
   // 切 tab / 换搜索词时回顶：父级把容器 scrollTop 置 0，这里同步窗口状态，否则会停在中段。
+  // 首次挂载是「恢复上次现场」，必须跳过——否则刚放回去的位置立刻被抹平。
+  const firstResetRef = useRef(true)
   useEffect(() => {
+    if (firstResetRef.current) {
+      firstResetRef.current = false
+      return
+    }
     setScrollTop(0)
     if (listRef.current) listRef.current.scrollTop = 0
   }, [resetKey, listRef])
@@ -930,13 +954,14 @@ function VirtualList({ entries, renderRow, listRef, resetKey, placeholder }) {
 
   // 滚动只更新窗口起点，一帧合并一次，别让每个像素都触发 React 更新。
   const onScroll = useCallback(event => {
-    if (rafRef.current) return
     const top = event.currentTarget.scrollTop
+    onScrollTop?.(top)
+    if (rafRef.current) return
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = 0
       setScrollTop(top)
     })
-  }, [])
+  }, [onScrollTop])
 
   if (placeholder) {
     return jsx('div', { ref: listRef, className: 'hermes-cat-list', children: placeholder })
@@ -960,20 +985,23 @@ function VirtualList({ entries, renderRow, listRef, resetKey, placeholder }) {
 
 function CatalogPage({ ctx }) {
   const t = usePluginI18n(ID)
-  const [tab, setTab] = useState('installed')
-  const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState('')
+  // 宿主切到别的页会把这整棵树卸掉，useState 全归零。所以开机先读快照：回来还是走之前那一屏。
+  // 刻意不恢复 activeSearch：那个词是「点过搜索」的结果，恢复它会白调一次扩词模型。
+  const restored = useRef(readSnapshot()).current
+  const [tab, setTab] = useState(restored?.tab ?? 'installed')
+  const [search, setSearch] = useState(restored?.search ?? '')
+  const [filter, setFilter] = useState(restored?.filter ?? '')
   // 来源筛选只在「已安装」页生效：空串=全部，可选内置/用户/Git。
-  const [origin, setOrigin] = useState('')
+  const [origin, setOrigin] = useState(restored?.origin ?? '')
   // 智能搜索：模糊/精确两档，默认模糊（日常多是按类型找插件）。
-  const [mode, setMode] = useState('fuzzy')
+  const [mode, setMode] = useState(restored?.mode ?? 'fuzzy')
   const [activeSearch, setActiveSearch] = useState(null)
   const [searching, setSearching] = useState(false)
   const expandCacheRef = useRef(new Map())
-  const [openName, setOpenName] = useState(null)
+  const [openName, setOpenName] = useState(restored?.openName ?? null)
   // 收藏夹：只存本机，键=插件名，值=收藏时间戳(ms)。懒读一次 localStorage，之后全靠 state 同步。
   const [favs, setFavs] = useState(readFavs)
-  const [onlyFav, setOnlyFav] = useState(false)
+  const [onlyFav, setOnlyFav] = useState(restored?.onlyFav ?? false)
   const listRef = useRef(null)
   const searchRef = useRef(null)
   // 列表 / 详情分栏：detailW=0 表示没拖过，用默认宽度；拖过的值存本机。
@@ -1209,12 +1237,61 @@ function CatalogPage({ ctx }) {
     return () => window.removeEventListener('resize', onResize)
   }, [detailW, applySplit])
 
+  /* ---------- 现场快照：切走再回来还是这一屏 ---------- */
+  // 状态用 ref 兜一份；滚动只更新 ref 不触发渲染，写盘时统一从 ref 取。
+  const snapStateRef = useRef({})
+  snapStateRef.current = { tab, search, filter, origin, mode, openName, onlyFav }
+  const scrollTopRef = useRef(restored?.scrollTop ?? 0)
+  const snapTimerRef = useRef(0)
+
+  const writeSnapshot = useCallback(() => {
+    try {
+      localStorage.setItem(SNAP_KEY, JSON.stringify({
+        ...snapStateRef.current,
+        scrollTop: scrollTopRef.current
+      }))
+    } catch {}
+  }, [])
+
+  // 任一筛选/面板状态变了就攒一次写盘；滚动本身不写，靠下面的定时器补。
+  useEffect(() => {
+    const timer = setTimeout(writeSnapshot, 250)
+    return () => clearTimeout(timer)
+  }, [tab, search, filter, origin, mode, openName, onlyFav, writeSnapshot])
+
+  // 只滚不改任何状态时，位置也得带出去，否则下次回来还是老高度。
+  const onScrollTop = useCallback(top => {
+    scrollTopRef.current = top
+    clearTimeout(snapTimerRef.current)
+    snapTimerRef.current = setTimeout(writeSnapshot, 500)
+  }, [writeSnapshot])
+
+  // 回来时把位置放回去：行高固定，但数据没到齐时硬设会被浏览器截断，所以等高度够了再一次。
+  const scrollRestoredRef = useRef(false)
+  useEffect(() => {
+    if (scrollRestoredRef.current) return
+    const target = scrollTopRef.current
+    if (!target) {
+      scrollRestoredRef.current = true
+      return
+    }
+    const el = listRef.current
+    if (!el || el.scrollHeight < target) return
+    el.scrollTop = target
+    scrollRestoredRef.current = true
+  }, [filtered.length])
+
   const openEntry = entries.find(entry => entry.name === openName) ?? null
 
+  // 首次挂载是恢复现场，不该回顶；之后用户真去切 tab / 改搜索才回顶。
+  const skipFirstResetRef = useRef(true)
   useEffect(() => {
+    if (skipFirstResetRef.current) {
+      skipFirstResetRef.current = false
+      return
+    }
     if (listRef.current) listRef.current.scrollTop = 0
   }, [search, filter, tab])
-
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('focus') === '1') {
       setTimeout(() => searchRef.current?.focus(), 80)
@@ -1342,6 +1419,8 @@ function CatalogPage({ ctx }) {
         listRef,
         // tab / 搜索 / 筛选变化都要回顶，顺便让窗口起点归零。
         resetKey: `${tab}|${search}|${filter}|${origin}|${mode}`,
+        // 滚动位置单独回报给上层：它不进 resetKey，也不该触发重渲染。
+        onScrollTop,
         placeholder: active.isLoading
           ? jsx('div', { className: 'hermes-cat-empty', children: t('loading') })
           : active.isError
