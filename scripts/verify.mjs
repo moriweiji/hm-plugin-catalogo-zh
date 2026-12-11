@@ -275,7 +275,12 @@ const checks = [
   ['install.sh 先写临时文件再 mv', /TMP="\$DEST\/\.plugin\.js\.tmp\.\$\$"/.test(installSrc) && /mv -f "\$TMP" "\$TARGET"/.test(installSrc)],
   ['install.sh 落盘前自检产物', /grep -q "__PLUGIN_VERSION__" "\$TMP"/.test(installSrc) && /node --input-type=module --check < "\$TMP"/.test(installSrc) && /-s "\$TMP"/.test(installSrc)],
   ['install.sh 覆盖前备份旧副本', /cp -f "\$TARGET" "\$BACKUP"/.test(installSrc)],
-  ['install.sh 拦版本号里的 sed 分隔符', /--input-type/.test(installSrc) && /\*\/\*/.test(installSrc) && /版本号不能含/.test(installSrc)]
+  ['install.sh 拦版本号里的 sed 分隔符', /--input-type/.test(installSrc) && /\*\/\*/.test(installSrc) && /版本号不能含/.test(installSrc)],
+  ['安装走 plugins.manage 而非 hermes:// 深链', /action: 'install', catalog_name: entry\.name, enable: true/.test(src) && !/hermes:\/\/plugin\/install/.test(src)],
+  ['安装前先确认再动手', /phase: 'confirm'/.test(src) && /installConfirmYes/.test(src)],
+  ['安装结果可见（成功/失败/重试）', /installedDone/.test(src) && /installFailed/.test(src) && /phase: 'failed'/.test(src)],
+  ['装完刷新已安装列表', /onInstalled/.test(src) && /installed\.refetch\(\)/.test(src)],
+  ['安装超时对齐 Hermes 自家上限', /INSTALL_TIMEOUT_MS = 120000/.test(src)]
 ]
 let bad = 0
 for (const [name, ok] of checks) {

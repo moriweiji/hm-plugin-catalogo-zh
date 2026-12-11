@@ -192,6 +192,13 @@ const LOCALES = {
     version: 'Version',
     platforms: 'Platforms',
     install: 'Install plugin',
+    installConfirm: 'Install this plugin? It will be enabled right away.',
+    installConfirmYes: 'Install',
+    installCancel: 'Cancel',
+    installing: 'Installing…',
+    installedDone: 'Installed and enabled.',
+    installFailed: 'Install failed',
+    installRetry: 'Retry',
     navLabel: 'Plugin Catalog',
     openLabel: 'Open plugin catalog',
     searchLabel: 'Search plugin catalog…',
@@ -248,6 +255,13 @@ const LOCALES = {
     version: '版本',
     platforms: '平台',
     install: '安装插件',
+    installConfirm: '装这个插件？装完会立刻启用。',
+    installConfirmYes: '确认安装',
+    installCancel: '取消',
+    installing: '正在安装…',
+    installedDone: '已装好并启用。',
+    installFailed: '安装失败',
+    installRetry: '重试',
     navLabel: '插件目录',
     openLabel: '打开插件目录',
     searchLabel: '搜索插件目录…',
@@ -324,6 +338,11 @@ const CSS = `
 .hermes-cat-actions{display:flex;align-items:center;gap:8px;margin-top:4px;min-height:26px;flex-wrap:wrap}
 .hermes-cat-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:32px;color:var(--ui-text-secondary);text-align:center;font-size:12px}
 .hermes-cat-hint{font-size:11px;color:var(--ui-text-tertiary);line-height:16px}
+/* 安装状态机：确认条要和按钮排一行，否则窄详情栏里会竖着堆成三行。 */
+.hermes-cat-install-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+/* 成功用绿、失败用红，跟复制按钮的失败色保持一致。 */
+.hermes-cat-ok{font-size:11px;color:#3fb950;line-height:16px}
+.hermes-cat-bad{font-size:11px;color:#e5534b;line-height:16px}
 `
 
 function categoryLabel(key, t) {
@@ -385,6 +404,12 @@ function statusLabel(key) {
  * 8 秒覆盖到慢的那一档，同时仍在「点了按钮马上有反应」的可接受范围内。
  */
 const SEARCH_MODEL_TIMEOUT_MS = 8000
+/**
+ * 装插件要拉仓库、验签、写盘再启用，给 2 分钟。
+ * 这个数和 Hermes 自家安装弹窗的上限一致（hermes-bots/create-dialog.tsx 的
+ * PLUGIN_INSTALL_TIMEOUT_MS），比它短会在慢网下把成功误判成失败。
+ */
+const INSTALL_TIMEOUT_MS = 120000
 /** 同一个搜索词 5 分钟内复用扩词结果，避免重复请求模型。 */
 const EXPAND_CACHE_MS = 5 * 60 * 1000
 /** 降级结果只留 30 秒：模型恢复了不该继续吃旧兜底，但连点两次不必再等一轮超时。 */
@@ -839,11 +864,40 @@ const PluginRow = memo(function PluginRow({ entry, kind, open, onOpen, t, transl
   })
 })
 
-function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onToggleFav, installed }) {
+function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onToggleFav, installed, onInstalled }) {
   const [showOriginal, setShowOriginal] = useState(false)
   const text = entry.description ?? ''
   const stars = kind === 'installed' ? '' : starText(entry.stars)
   const faved = Boolean(favAt)
+
+  // 安装是一次真写操作：先确认，再装，结果必须看得见。
+  // 不能走 ctx.os.openExternal(hermes://…)：那条桥只放行 http/https/mailto/file，
+  // 自定义协议会被判 invalid 直接抛错，症状就是「点了没反应」。
+  const [install, setInstall] = useState({ phase: 'idle', message: '' })
+
+  // 切到别的插件时把上一次的安装结果清掉，免得串到新条目上。
+  useEffect(() => {
+    setInstall({ phase: 'idle', message: '' })
+  }, [entry.name])
+
+  const doInstall = async () => {
+    setInstall({ phase: 'working', message: '' })
+    try {
+      const result = await host.request(
+        'plugins.manage',
+        { action: 'install', catalog_name: entry.name, enable: true },
+        INSTALL_TIMEOUT_MS
+      )
+      if (result && result.ok === false) {
+        setInstall({ phase: 'failed', message: String(result.error ?? '') })
+        return
+      }
+      setInstall({ phase: 'done', message: '' })
+      onInstalled?.(entry.name)
+    } catch (error) {
+      setInstall({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
+    }
+  }
 
   // 打开详情时若还没有译文，补一次入队（缓存命中则瞬时返回）。
   useEffect(() => {
@@ -923,12 +977,40 @@ function DetailPanel({ entry, kind, t, ctx, translated, onTranslate, favAt, onTo
         children: `${t('docs')} ↗`
       })
     ] }),
-    kind === 'market' && jsx(Button, {
-      variant: 'default',
-      size: 'sm',
-      onClick: () => void ctx.os.openExternal(`hermes://plugin/install?catalog=${encodeURIComponent(entry.name)}`),
-      children: t('install')
-    })
+    kind === 'market' && !installed && jsxs('div', { className: 'hermes-cat-install' }, [
+      install.phase === 'idle' && jsx(Button, {
+        variant: 'default',
+        size: 'sm',
+        onClick: () => setInstall({ phase: 'confirm', message: '' }),
+        children: t('install')
+      }),
+      install.phase === 'confirm' && jsxs('div', { className: 'hermes-cat-install-row' }, [
+        jsx('span', { className: 'hermes-cat-hint', children: `${t('installConfirm')}「${entry.name}」` }),
+        jsx(Button, {
+          variant: 'default',
+          size: 'sm',
+          onClick: () => void doInstall(),
+          children: t('installConfirmYes')
+        }),
+        jsx(Button, {
+          variant: 'ghost',
+          size: 'sm',
+          onClick: () => setInstall({ phase: 'idle', message: '' }),
+          children: t('installCancel')
+        })
+      ]),
+      install.phase === 'working' && jsx('span', { className: 'hermes-cat-hint', children: `${t('installing')}「${entry.name}」` }),
+      install.phase === 'done' && jsx('span', { className: 'hermes-cat-ok', children: t('installedDone') }),
+      install.phase === 'failed' && jsxs('div', { className: 'hermes-cat-install-row' }, [
+        jsx('span', { className: 'hermes-cat-bad', children: install.message ? `${t('installFailed')}：${install.message}` : t('installFailed') }),
+        jsx(Button, {
+          variant: 'ghost',
+          size: 'sm',
+          onClick: () => void doInstall(),
+          children: t('installRetry')
+        })
+      ])
+    ])
   ] })
 }
 
@@ -1486,7 +1568,8 @@ function CatalogPage({ ctx }) {
         onTranslate: enqueue,
         favAt: favs[openEntry.name] ?? 0,
         onToggleFav: toggleFav,
-        installed: tab !== 'installed' && installedNames.has(openEntry.name)
+        installed: tab !== 'installed' && installedNames.has(openEntry.name),
+        onInstalled: () => void installed.refetch()
       })
     ] })
   ] })
