@@ -247,8 +247,8 @@ const checks = [
   ['收藏相关中英文案成对', ['tabFavorites', 'onlyFavorites', 'addFavorite', 'removeFavorite', 'savedAt', 'starsLabel', 'noFavorites']
     .every(key => (src.match(new RegExp('^    ' + key + ':', 'gm')) || []).length === 2)],
   ['插件名前缀算命中', /if \(hay\.name\.startsWith\(text\)\) return true/.test(src)],
-  ['版本号用占位符（不写死）', /const PLUGIN_VERSION = '__PLUGIN_VERSION__'/.test(src)],
-  ['占位符只出现一次（不在正则里复用）', (src.match(/__PLUGIN_VERSION__/g) || []).length === 1],
+  ['版本号写真值（市场安装不跑 install.sh）', /const PLUGIN_VERSION = '\d+\.\d+\.\d+'/.test(src)],
+  ['源码不再含版本占位符', !/__PLUGIN_VERSION__/.test(src)],
   ['标题渲染拼接版本后缀', /\$\{versionSuffix\(\)\}/.test(src)],
   ['列表走窗口化组件', /function VirtualList\(/.test(src)],
   ['窗口化只渲染视口片段', /entries\.slice\(start, end\)\.map\(renderRow\)/.test(src)],
@@ -273,7 +273,7 @@ const checks = [
   ['快照里带搜索词表', /onlyFav, activeSearch \}/.test(src)],
   ['滚动位置等数据齐再放', /scrollRestoredRef/.test(src) && /el\.scrollHeight < target/.test(src)],
   ['install.sh 先写临时文件再 mv', /TMP="\$DEST\/\.plugin\.js\.tmp\.\$\$"/.test(installSrc) && /mv -f "\$TMP" "\$TARGET"/.test(installSrc)],
-  ['install.sh 落盘前自检产物', /grep -q "__PLUGIN_VERSION__" "\$TMP"/.test(installSrc) && /node --input-type=module --check < "\$TMP"/.test(installSrc) && /-s "\$TMP"/.test(installSrc)],
+  ['install.sh 落盘前自检产物', /grep -q "\^const PLUGIN_VERSION = '\$\{VERSION\}'\$" "\$TMP"/.test(installSrc) && /node --input-type=module --check < "\$TMP"/.test(installSrc) && /-s "\$TMP"/.test(installSrc)],
   ['install.sh 覆盖前备份旧副本', /cp -f "\$TARGET" "\$BACKUP"/.test(installSrc)],
   ['install.sh 拦版本号里的 sed 分隔符', /--input-type/.test(installSrc) && /\*\/\*/.test(installSrc) && /版本号不能含/.test(installSrc)],
   ['安装走 plugins.manage 而非 hermes:// 深链', /action: 'install', catalog_name: entry\.name, enable: true/.test(src) && !/hermes:\/\/plugin\/install/.test(src)],
@@ -294,15 +294,20 @@ if (!existsSync(DEST)) {
   console.error('FAIL: 安装副本不存在')
   process.exit(1)
 }
-// 安装副本 = 源码把 __PLUGIN_VERSION__ 换成 plugin.yaml 的 version。
-// 直接比源码哈希没意义（注入后必然不同），要比「注入后的预期内容」。
+// 安装副本 = 源码的 PLUGIN_VERSION 行按 plugin.yaml 的 version 重写。
+// 源码已写真版本号；本地安装仍以 plugin.yaml 为真相源，两处必须一致。
 const yaml = readFileSync('plugin.yaml', 'utf8')
 const version = /^version:\s*"?([^"\n]+)"?\s*$/m.exec(yaml)?.[1]
 if (!version) {
   console.error('FAIL: 读不到 plugin.yaml 的 version')
   process.exit(1)
 }
-const expected = readFileSync(SRC, 'utf8').replaceAll('__PLUGIN_VERSION__', version)
+const srcVersion = /^const PLUGIN_VERSION = '([^']+)'$/m.exec(src)?.[1]
+if (srcVersion !== version) {
+  console.error(`FAIL: 源码版本号 ${srcVersion} 与 plugin.yaml ${version} 不一致——升版本时两处都要改`)
+  process.exit(1)
+}
+const expected = src.replace(/^const PLUGIN_VERSION = '[^']*'$/m, `const PLUGIN_VERSION = '${version}'`)
 const actual = readFileSync(DEST, 'utf8')
 const sha = text => createHash('sha256').update(text).digest('hex').slice(0, 12)
 console.log(`源码 ${sha(readFileSync(SRC, 'utf8'))}  注入后 ${sha(expected)}  副本 ${sha(actual)}  (v${version})`)

@@ -4,7 +4,7 @@
 #
 # 三条底线，缺一条就会在真机上留下坏插件：
 #   1. 先写临时文件再 mv —— sed 中途失败也不会把正在用的插件清成 0 字节
-#   2. 落盘前自检 —— 占位符替完了、版本号真进去了、语法能过，才敢换上去
+#   2. 落盘前自检 —— 版本号按 plugin.yaml 写进去了、语法能过，才敢换上去
 #   3. 换之前备份旧副本 —— 装坏了 cp 一个 .bak 就回去
 set -euo pipefail
 
@@ -36,14 +36,12 @@ case "$VERSION" in
 esac
 
 # ① 先写临时文件，此时 TARGET 一个字节都没动。
-sed "s/__PLUGIN_VERSION__/${VERSION}/g" "$SRC/desktop/plugin.js" > "$TMP"
+# 源码里已是真版本号（市场安装不跑本脚本）；这里按 plugin.yaml 重写该行，保持单一真相源。
+sed -E "s/^(const PLUGIN_VERSION = ')[^']*(')$/\1${VERSION}\2/" "$SRC/desktop/plugin.js" > "$TMP"
 
-# ② 自检：四条全过才允许换上去。
+# ② 自检：三条全过才允许换上去。
 [ -s "$TMP" ] || die "产出的文件是空的，源码可能不完整"
-if grep -q "__PLUGIN_VERSION__" "$TMP"; then
-  die "还有些版本占位符没替掉，源码里的写法可能变了"
-fi
-grep -q "'${VERSION}'" "$TMP" || die "版本号 ${VERSION} 没写进产物"
+grep -q "^const PLUGIN_VERSION = '${VERSION}'$" "$TMP" || die "版本号 ${VERSION} 没写进产物（源码行写法可能变了）"
 node --input-type=module --check < "$TMP" || die "产物语法检查不过"
 
 # ③ 备份旧副本，装坏了 cp plugin.js.bak plugin.js 就能回退。

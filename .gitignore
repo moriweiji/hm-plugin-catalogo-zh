@@ -19,3 +19,7 @@ CLAUDE.md
 .DS_Store
 node_modules/
 *.log
+
+# Python 编译缓存（官方目录拒收编译产物，PR#167724 必修项）
+__pycache__/
+*.pyc

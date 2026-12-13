@@ -31,16 +31,15 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'catalogo-zh'
 
 /**
- * 版本号只有一个真相源：plugin.yaml 的 version 字段。
- * 这里保留占位符，install.sh 安装时把它替换成真实版本再落盘到 desktop-plugins。
- * 直接跑未注入的源码时不显示版本号，不报错。
+ * 版本号真相源是 plugin.yaml；源码直接写真版本号——市场安装不跑 install.sh，
+ * 占位符会原样露给用户（官方审核 PR#167724 必修项）。
+ * install.sh 本地安装时仍按 plugin.yaml 重写这一行，两处不会漂移。
  */
-const PLUGIN_VERSION = '__PLUGIN_VERSION__'
+const PLUGIN_VERSION = '1.3.1'
 
 /**
  * 标题旁的版本后缀。
- * 用「像不像版本号」判断，不去比较占位符字面量——install.sh 的 sed 会做全局替换，
- * 连正则里的占位符也会被一起换掉，写成字面量比对会永远判成「已注入」，版本号永不显示。
+ * 用「像不像版本号」判断，值异常时安静降级为空后缀，不报错。
  */
 function versionSuffix() {
   return /^\d+(\.\d+)+/.test(PLUGIN_VERSION) ? ` v${PLUGIN_VERSION}` : ''
@@ -1579,8 +1578,8 @@ function CatalogPage({ ctx }) {
 
 export default {
   id: ID,
-  name: '插件目录（中文）',
-  description: '本机已安装插件与官方插件市场的中文目录，英文描述可一键译成简体中文。',
+  name: 'Plugin Catalog (Chinese)',
+  description: 'A Chinese catalog of locally installed plugins and the official Hermes plugin market, with one-click Simplified Chinese translation of English descriptions.',
   defaultEnabled: true,
   register(ctx) {
     ctx.i18n.register(LOCALES)

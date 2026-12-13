@@ -1,8 +1,8 @@
 {
   "name": "catalogo-zh",
-  "label": "插件目录（中文）",
-  "description": "官方插件市场与本机已安装插件的中文目录，描述可按需翻译成简体中文",
+  "label": "Plugin Catalog (Chinese)",
+  "description": "Chinese catalog of the official plugin market and locally installed plugins; descriptions can be translated to Simplified Chinese on demand.",
   "icon": "Package",
-  "version": "1.0.0",
+  "version": "1.3.1",
   "api": "plugin_api.py"
 }

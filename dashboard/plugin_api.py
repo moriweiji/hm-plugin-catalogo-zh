@@ -1,7 +1,7 @@
-"""Catalogo Plugin IT — backend API routes.
+"""Catalogo ZH — backend API routes.
 
-Nessuna route esposta: il plugin e' solo UI + traduzione lato client
-(Google Translate / MyMemory). Nessuna lettura di credenziali locali.
+No routes exposed: the plugin is UI + client-side translation only
+(Google Translate / MyMemory). No local credentials are read.
 """
 
 from __future__ import annotations
