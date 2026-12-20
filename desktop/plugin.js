@@ -35,7 +35,7 @@ const ID = 'catalogo-zh'
  * 占位符会原样露给用户（官方审核 PR#167724 必修项）。
  * install.sh 本地安装时仍按 plugin.yaml 重写这一行，两处不会漂移。
  */
-const PLUGIN_VERSION = '1.3.1'
+const PLUGIN_VERSION = '1.4.0'
 
 /**
  * 标题旁的版本后缀。
