@@ -134,8 +134,12 @@ const FALLBACK_TERMS = { 记忆: ['memory', 'recall', 'hindsight', 'memo'], 搜�
 const fallbackGroups = raw => raw.split(/\s+/).filter(Boolean).map(term => ({ q: term, terms: [term, ...(FALLBACK_TERMS[term] ?? [])] }))
 // 与 plugin.js 同一套规则：纯英文单词整词比（含复数），中文/多词按包含比，6 字母以上允许包含比，插件名前缀永远命中。
 const ASCII_WORD = /^[a-z0-9]+$/
+// 分类/等级的中文标签表：与 plugin.js 的 CATEGORIES / TIERS 保持一致（改了那边这里必须同步）。
+const CATEGORIES = { tools: '工具', desktop: '桌面', models: '模型', automation: '自动化', general: '通用', memory: '记忆', platform: '平台', voice: '语音', web: '网页' }
+const TIERS = { official: '官方', verified: '已验证', community: '社区' }
 const hayOf = entry => {
-  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  const labels = `${CATEGORIES[entry.category] ?? ''} ${TIERS[entry.tier] ?? ''}`
+  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''} ${labels}`.toLowerCase()
   return {
     text,
     name: String(entry.name ?? '').toLowerCase(),
@@ -156,6 +160,87 @@ const matchGroups = (entry, groups, mode) => {
   const hits = groups.map(group => group.terms.some(term => termHit(hay, term)))
   return mode === 'exact' ? hits.every(Boolean) : hits.some(Boolean)
 }
+// 手打（不点搜索按钮）也走本地小词表：与 plugin.js 的 tokenHit / matchText 保持一致。
+const tokenHit = (hay, token) => termHit(hay, token) || (FALLBACK_TERMS[String(token ?? '').trim()] ?? []).some(term => termHit(hay, term))
+const matchText = (entry, needle) => !needle || needle.split(/\s+/).filter(Boolean).every(token => tokenHit(hayOf(entry), token))
+
+// 中文分类/等级标签必须能搜到：数据里是英文代号，用户看着中文标签打字。
+const desktopRow = { name: 'zz-sample', description: 'sample entry', category: 'desktop', tier: 'community' }
+for (const [needle, expect] of [['桌面', true], ['社区', true], ['工具', false], ['desktop', true]]) {
+  const got = matchText(desktopRow, needle)
+  if (got !== expect) {
+    console.error(`FAIL: 分类标签检索 needle=${needle} 期望 ${expect} 实际 ${got}`)
+    process.exit(1)
+  }
+}
+console.log('分类标签检索：搜「桌面」「社区」命中 desktop/community 条目；搜「工具」不误命中')
+
+// 手打中文走本地词表：真数据里搜「记忆」必须命中 memory/recall/hindsight 相关插件。
+const typedHits = rows.filter(row => matchText(row, '记忆'))
+if (typedHits.length === 0) {
+  console.error('FAIL: 手打「记忆」一条都没命中，本地小词表没生效')
+  process.exit(1)
+}
+console.log(`手打中文走本地词表：「记忆」命中 ${typedHits.length} 条`)
+
+// 相关度分档：与 plugin.js 的 fieldHay/fieldsOf/termTier/tokenTier/relevanceTier/sortByRelevance 保持一致。
+const fieldHay = (text, name = '') => {
+  const lower = String(text ?? '').toLowerCase()
+  return { text: lower, name: String(name ?? '').toLowerCase(), words: new Set(lower.split(/[^a-z0-9]+/).filter(Boolean)) }
+}
+const fieldsOf = entry => ({
+  name: fieldHay(entry.name, entry.name),
+  label: fieldHay(`${CATEGORIES[entry.category] ?? ''} ${TIERS[entry.tier] ?? ''}`),
+  rest: fieldHay(`${entry.title ?? ''} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`)
+})
+const termTier = (entry, term) => {
+  const f = fieldsOf(entry)
+  if (termHit(f.name, term)) return 0
+  if (termHit(f.label, term)) return 1
+  if (termHit(f.rest, term)) return 2
+  return 3
+}
+const tokenTier = (entry, token) => {
+  const raw = String(token ?? '').trim()
+  if (!raw) return 3
+  let best = termTier(entry, raw)
+  for (const synonym of FALLBACK_TERMS[raw] ?? []) best = Math.min(best, termTier(entry, synonym))
+  return best
+}
+const relevanceTier = (entry, needle) => {
+  const tokens = String(needle ?? '').split(/\s+/).filter(Boolean)
+  if (!tokens.length) return 0
+  return Math.max(...tokens.map(token => tokenTier(entry, token)))
+}
+const sortByRelevance = (list, needle) => list
+  .map((entry, index) => ({ entry, index, tier: relevanceTier(entry, needle) }))
+  .sort((a, b) => (a.tier - b.tier) || (a.index - b.index))
+  .map(item => item.entry)
+
+// 排序只改顺序、不改命中集合：条数与名字集合必须完全一致。
+const ranked = sortByRelevance(typedHits, '记忆')
+if (ranked.length !== typedHits.length) {
+  console.error(`FAIL: 排序后条数变了 ${typedHits.length} -> ${ranked.length}`)
+  process.exit(1)
+}
+if (new Set(ranked.map(row => row.name)).size !== new Set(typedHits.map(row => row.name)).size) {
+  console.error('FAIL: 排序后命中集合变了')
+  process.exit(1)
+}
+// 档位必须单调不降，且第一条就是全列表里最好的那一档。
+const tiers = ranked.map(row => relevanceTier(row, '记忆'))
+for (let i = 1; i < tiers.length; i += 1) {
+  if (tiers[i] < tiers[i - 1]) {
+    console.error(`FAIL: 档位乱序，第 ${i} 条 ${tiers[i]} 比上一条 ${tiers[i - 1]} 更靠前`)
+    process.exit(1)
+  }
+}
+if (tiers[0] !== Math.min(...tiers)) {
+  console.error('FAIL: 第一条不是最好档位，排序没生效')
+  process.exit(1)
+}
+const tierCount = [0, 1, 2].map(tier => tiers.filter(value => value === tier).length)
+console.log(`相关度排序：「记忆」${ranked.length} 条，名字命中 ${tierCount[0]} / 标签命中 ${tierCount[1]} / 只在介绍里 ${tierCount[2]}；条数与排序前一致`)
 
 // 短词行为单测：os/ui/ai 这类两三个字母的词必须整词命中，否则整张表都会被带出来。
 const unit = 'host the most useful build guide with a desktop ui and ai agents on macOS'
@@ -219,7 +304,14 @@ const checks = [
   ['说明行常驻渲染，不再等 activeGroups', !/activeGroups && jsxs\('div', \{ className: 'hermes-cat-searchnote'/.test(src)],
   ['扩词超时 8 秒', /const SEARCH_MODEL_TIMEOUT_MS = 8000/.test(src)],
   ['降级结果单独缓存 30 秒', /const DEGRADED_CACHE_MS = 30 \* 1000/.test(src) && /cached\?\.degraded \? DEGRADED_CACHE_MS/.test(src)],
-  ['手打与扩词共用整词规则', /function termHit\(hay, term\)/.test(src) && /every\(token => termHit\(hay, token\)\)/.test(src) && /terms\.some\(term => termHit\(hay, term\)\)/.test(src)],
+  ['手打与扩词共用整词规则', /function termHit\(hay, term\)/.test(src) && /every\(token => tokenHit\(hay, token\)\)/.test(src) && /terms\.some\(term => termHit\(hay, term\)\)/.test(src)],
+  ['分类/等级中文标签进检索文本', /CATEGORIES\[entry\.category\] \?\? ''/.test(src) && /TIERS\[entry\.tier\] \?\? ''/.test(src)],
+  ['手打中文走本地小词表', /function tokenHit\(hay, token\)/.test(src) && /FALLBACK_TERMS\[String\(token \?\? ''\)\.trim\(\)\]/.test(src)],
+  ['搜索不读翻译缓存', !/tokenHit[\s\S]{0,200}translationFor/.test(src) && !/trans\[entry\.name\][\s\S]{0,120}termHit/.test(src)],
+  ['相关度分档函数存在', /function relevanceTier\(entry, query\)/.test(src) && /function sortByRelevance\(rows, query\)/.test(src)],
+  ['分档顺序：名字 > 标签 > 介绍', /if \(termHit\(fields\.name, term\)\) return 0[\s\S]{0,80}if \(termHit\(fields\.label, term\)\) return 1[\s\S]{0,80}if \(termHit\(fields\.rest, term\)\) return 2/.test(src)],
+  ['排序只在有查询时生效', /if \(!activeGroups && !needle\) return rows/.test(src) && /sortByRelevance\(rows, \{ needle, groups: activeGroups, mode \}\)/.test(src)],
+  ['同档保持原顺序（稳定排序）', /\(a\.tier - b\.tier\) \|\| \(a\.index - b\.index\)/.test(src)],
   ['降级时也显示关键词', !/activeGroups && !activeSearch\.degraded && jsx\('span', \{ className: 'hermes-cat-terms'/.test(src)],
   ['i18n 不再有重复 translating 键', (src.match(/^    translating:/gm) || []).length === 2],
   ['来源筛选项存在', /const \[origin, setOrigin\] = useState\(restored\?\.origin \?\? ''\)/.test(src)],

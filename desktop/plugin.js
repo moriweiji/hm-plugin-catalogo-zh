@@ -471,7 +471,10 @@ const hayCache = new WeakMap()
 function hayOf(entry) {
   const cached = hayCache.get(entry)
   if (cached) return cached
-  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`.toLowerCase()
+  // 分类/等级在数据里是英文代号（desktop/tools/community），界面上给用户看的是中文标签。
+  // 标签一并进检索文本：用户看着「桌面」打「桌面」才不会落空。查的是本地常量表，零请求。
+  const labels = `${CATEGORIES[entry.category] ?? ''} ${TIERS[entry.tier] ?? ''}`
+  const text = `${entry.title ?? ''} ${entry.name} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''} ${labels}`.toLowerCase()
   const value = {
     text,
     name: String(entry.name ?? '').toLowerCase(),
@@ -495,6 +498,82 @@ function termHit(hay, term) {
   if (hay.name.startsWith(text)) return true
   if (hay.words.has(text) || hay.words.has(`${text}s`) || hay.words.has(`${text}es`)) return true
   return text.length >= 6 && hay.text.includes(text)
+}
+
+/* ---------- 相关度分档：名字 > 分类/等级标签 > 介绍 ---------- */
+
+const fieldCache = new WeakMap()
+
+/** 单个字段的检索文本。name 只给「名字」这一档用，前缀规则不该串到别的字段上。 */
+function fieldHay(text, name = '') {
+  const lower = String(text ?? '').toLowerCase()
+  return { text: lower, name: String(name ?? '').toLowerCase(), words: new Set(lower.split(/[^a-z0-9]+/).filter(Boolean)) }
+}
+
+/** 一条目的三档检索文本：名字 / 分类与等级的中文标签 / 标题+作者+介绍+分类代号。 */
+function fieldsOf(entry) {
+  const cached = fieldCache.get(entry)
+  if (cached) return cached
+  const value = {
+    name: fieldHay(entry.name, entry.name),
+    label: fieldHay(`${CATEGORIES[entry.category] ?? ''} ${TIERS[entry.tier] ?? ''}`),
+    rest: fieldHay(`${entry.title ?? ''} ${entry.maintainer ?? ''} ${entry.description ?? ''} ${entry.category ?? ''}`)
+  }
+  fieldCache.set(entry, value)
+  return value
+}
+
+/** 一个词在这条上最靠前的命中档位：0 名字 / 1 标签 / 2 介绍 / 3 没命中。 */
+function termTier(entry, term) {
+  const fields = fieldsOf(entry)
+  if (termHit(fields.name, term)) return 0
+  if (termHit(fields.label, term)) return 1
+  if (termHit(fields.rest, term)) return 2
+  return 3
+}
+
+/** 一个手打词（含本地同义词）在这条上的最好档位。 */
+function tokenTier(entry, token) {
+  const raw = String(token ?? '').trim()
+  if (!raw) return 3
+  let best = termTier(entry, raw)
+  const synonyms = FALLBACK_TERMS[raw]
+  if (Array.isArray(synonyms)) {
+    for (const synonym of synonyms) best = Math.min(best, termTier(entry, synonym))
+  }
+  return best
+}
+
+/** 一组词（一个用户词扩出来的一组）在这条上的最好档位。 */
+function groupTier(entry, group) {
+  let best = 3
+  for (const term of group?.terms ?? []) best = Math.min(best, termTier(entry, term))
+  return best
+}
+
+/**
+ * 整条结果的档位：多词是 AND，按「最弱的那个词」定档——有一个词只在介绍里出现，整条就靠后；
+ * 模糊模式是 OR，取最好的那一组。
+ * 只决定顺序，不决定是否命中：命中集合仍由 matchText / matchGroups 说了算，数量不会变。
+ */
+function relevanceTier(entry, query) {
+  const { needle, groups, mode } = query
+  if (groups) {
+    if (!groups.length) return 0
+    const tiers = groups.map(group => groupTier(entry, group))
+    return mode === 'exact' ? Math.max(...tiers) : Math.min(...tiers)
+  }
+  const tokens = String(needle ?? '').split(/\s+/).filter(Boolean)
+  if (!tokens.length) return 0
+  return Math.max(...tokens.map(token => tokenTier(entry, token)))
+}
+
+/** 按档位稳定排序：同档内保持原顺序（市场=星数降序，收藏夹=收藏时间倒序）。 */
+function sortByRelevance(rows, query) {
+  return rows
+    .map((entry, index) => ({ entry, index, tier: relevanceTier(entry, query) }))
+    .sort((a, b) => (a.tier - b.tier) || (a.index - b.index))
+    .map(item => item.entry)
 }
 
 /** 精确=每个用户词各命中一次（组间都要有）；模糊=任意一个词命中即可。 */
@@ -528,11 +607,22 @@ async function expandGroups(raw) {
   return groups
 }
 
+/**
+ * 手打一个词算不算命中：原词命中，或本地小词表里的任一英文说法命中。
+ * 不点「搜索」按钮、模型扩词不可用时，用户打「记忆」也要立刻有结果。
+ * 只查本地常量表，不碰翻译缓存——搜索与翻译互不牵连，翻译挂了搜索照常。
+ */
+function tokenHit(hay, token) {
+  if (termHit(hay, token)) return true
+  const synonyms = FALLBACK_TERMS[String(token ?? '').trim()]
+  return Array.isArray(synonyms) && synonyms.some(term => termHit(hay, term))
+}
+
 /** 手打多词是 AND；每个词走同一套命中规则（短英文词整词比），否则打「os」会把整张表带出来。 */
 function matchText(entry, needle) {
   if (!needle) return true
   const hay = hayOf(entry)
-  return needle.split(/\s+/).filter(Boolean).every(token => termHit(hay, token))
+  return needle.split(/\s+/).filter(Boolean).every(token => tokenHit(hay, token))
 }
 
 /** 描述统一取 trim 后的文本：入队与写缓存都用 trim，比较口径必须一致，否则尾部换行会让译文永远对不上。 */
@@ -1147,7 +1237,7 @@ function CatalogPage({ ctx }) {
   const activeGroups = activeSearch && activeSearch.raw === search.trim() ? activeSearch.groups : null
 
   const filtered = useMemo(() => {
-    return entries.filter(entry => {
+    const rows = entries.filter(entry => {
       if (activeGroups) {
         if (!matchGroups(entry, activeGroups, mode)) return false
       } else if (!matchText(entry, needle)) return false
@@ -1156,6 +1246,10 @@ function CatalogPage({ ctx }) {
       if (!filter) return true
       return tab === 'installed' ? entry.status === filter : (entry.category === filter || entry.tier === filter)
     })
+    // 有查询才排序：没查询时市场按星数、收藏夹按收藏时间，原顺序不能动。
+    // 排序只改顺序、不改命中集合——条数与排序前完全一致。
+    if (!activeGroups && !needle) return rows
+    return sortByRelevance(rows, { needle, groups: activeGroups, mode })
   }, [entries, search, filter, tab, origin, activeGroups, mode, onlyFav, favs])
 
   const runSearch = useCallback(async () => {
